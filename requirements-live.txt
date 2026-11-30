@@ -1,0 +1,6 @@
+# Optional browser-based live video
+-r requirements.txt
+-r requirements-vision.txt
+streamlit-webrtc>=0.47
+av>=12
+

@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.py[cod]
+models/*.pt
+models/*.onnx
+*.mp4
+*.mov
+*.avi
+
+.mplconfig/

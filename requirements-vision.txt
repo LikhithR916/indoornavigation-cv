@@ -1,0 +1,7 @@
+# Optional pretrained vision models (weights download on first use)
+ultralytics>=8.3
+torch>=2.2
+torchvision>=0.17
+transformers>=4.45
+safetensors>=0.4
+
