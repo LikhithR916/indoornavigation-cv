@@ -8,3 +8,6 @@ models/*.onnx
 *.avi
 
 .mplconfig/
+data/
+.env
+.streamlit/secrets.toml

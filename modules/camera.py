@@ -1,5 +1,5 @@
 from __future__ import annotations
-from functools import lru_cache
+
 from io import BytesIO
 from pathlib import Path
 import tempfile
@@ -7,12 +7,14 @@ import tempfile
 import numpy as np
 from PIL import Image
 
+
 def image_from_bytes(data: bytes) -> np.ndarray:
     """Decode uploaded image bytes as RGB; reject corrupt and unsupported files."""
     try:
         return np.asarray(Image.open(BytesIO(data)).convert("RGB"))
     except Exception as exc:
         raise ValueError(f"Could not read that image: {exc}") from exc
+
 
 def sample_video_bytes(data: bytes, suffix: str = ".mp4", max_frames: int = 120):
     """Read a bounded, evenly spaced set of frames as (seconds, BGR image)."""
@@ -32,14 +34,13 @@ def sample_video_bytes(data: bytes, suffix: str = ".mp4", max_frames: int = 120)
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         if not fps or not total:
             raise ValueError("The video has no readable frames or frame-rate metadata.")
-        duration = (total - 1) / fps
         count = min(max_frames, total)
         indices = np.linspace(0, total - 1, count, dtype=int)
         samples = []
         for index in np.unique(indices):
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(index))
             ok, frame = cap.read()
-            if ok:
+            if ok and frame is not None:
                 samples.append((float(index / fps), frame))
         if not samples:
             raise ValueError("No video frames could be decoded.")
@@ -48,7 +49,9 @@ def sample_video_bytes(data: bytes, suffix: str = ".mp4", max_frames: int = 120)
         cap.release()
         Path(filename).unlink(missing_ok=True)
 
+
 def capture_webcam(camera_index: int = 0):
+    """Capture a single RGB frame from a local OpenCV camera index."""
     try:
         import cv2
     except ImportError as exc:
@@ -56,22 +59,34 @@ def capture_webcam(camera_index: int = 0):
     camera = cv2.VideoCapture(int(camera_index))
     try:
         if not camera.isOpened():
-            raise RuntimeError(f"Camera {camera_index} could not be opened. Check permissions or try another camera index.")
+            raise RuntimeError(
+                f"Camera {camera_index} could not be opened. Check OS permissions, ensure no other app is locking it, or try another index."
+            )
         ok, frame = camera.read()
-        if not ok:
-            raise RuntimeError("The camera opened but did not provide an image.")
+        if not ok or frame is None:
+            raise RuntimeError("The camera opened but did not provide a valid frame.")
         return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     finally:
         camera.release()
 
+
 def webrtc_available() -> bool:
     try:
-        import streamlit_webrtc, av  # noqa: F401
+        import av  # noqa: F401
+        import streamlit_webrtc  # noqa: F401
+
         return True
     except ImportError:
         return False
 
-def render_live_webrtc(confidence: float = 0.35, camera_index: int = 0, enabled: bool = True, model_name: str = "yolo11n.pt", classes=None):
+
+def render_live_webrtc(
+    confidence: float = 0.35,
+    camera_index: int = 0,
+    enabled: bool = True,
+    model_name: str = "yolo11n.pt",
+    classes=None,
+):
     """Start browser camera streaming; frames pass through YOLO when its extra is installed."""
     try:
         import av
@@ -81,12 +96,14 @@ def render_live_webrtc(confidence: float = 0.35, camera_index: int = 0, enabled:
 
     def video_frame_callback(frame):
         import cv2
+
         if not enabled:
             return frame
         bgr = frame.to_ndarray(format="bgr24")
         try:
             from .detection import detect_objects
             from .visualization import draw_detections
+
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             result = detect_objects(rgb, confidence=confidence, classes=classes, model_name=model_name)
             rgb = draw_detections(rgb, result["detections"])
@@ -101,4 +118,3 @@ def render_live_webrtc(confidence: float = 0.35, camera_index: int = 0, enabled:
         media_stream_constraints={"video": True, "audio": False},
         async_processing=True,
     )
-

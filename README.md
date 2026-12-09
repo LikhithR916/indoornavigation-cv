@@ -1,50 +1,87 @@
-# AI-Powered Computer Vision Navigation
+# AI-Powered Indoor Navigation System
 
-A modular Python/Streamlit academic prototype that analyzes an image or video frame, detects common obstacles, estimates candidate free space, builds a coarse occupancy grid, and plans a route with A* or Dijkstra.
+A modular Python and Streamlit indoor navigation application combining **image-based visual localization (ORB feature matching)**, **weighted graph-based indoor mapping & routing (A\* and Dijkstra)**, **SQLite persistence**, and **camera-based local obstacle avoidance** (YOLO, optional SegFormer semantic segmentation, optional Depth Anything V2 relative depth, and occupancy-grid pathfinding).
 
-## Features
+The system is general-purpose and works across any indoor building type — shopping malls, hospitals, airports, railway stations, colleges and universities, offices, hotels, museums, warehouses, and other indoor facilities.
 
-- Image upload, camera photo, pre-recorded video frame selection, local webcam snapshots, and optional continuous browser webcam streaming.
-- Cached Ultralytics YOLO detection with adjustable confidence, COCO-class filters, labels, boxes, and class counts.
-- Optional SegFormer ADE20K semantic segmentation for road, sidewalk, floor, and path regions.
-- Optional Depth Anything V2 Small monocular depth estimation. Results are relative proximity estimates, never metres.
-- Conservative free-space estimation and a 0-free / 1-blocked occupancy grid. If segmentation is unavailable, the app labels and uses a central-corridor heuristic; unknown regions remain blocked.
-- A* and Dijkstra pathfinding, diagonal corner-cutting prevention, destination selection, path overlays, and short turn instructions.
-- Per-frame analytics for counts, path length, blocked cells, processing rate, and A* / Dijkstra comparison.
-- CPU fallback with automatic CUDA selection where PyTorch and CUDA are available.
-- Optional Streamlit-WebRTC live object detection.
+---
 
-## Project structure
+## Key Features
+
+### 1. Building-Scale Indoor Mapping & Routing
+- **Multi-Environment Management**: Register and manage multiple indoor buildings of any type with persistent SQLite storage (`data/navigation.db`).
+- **Location Registry**: Add rooms, corridors, junctions, entrances, elevators, stairs, escalators, gates, wards, counters, and other waypoints with floor levels, categories, descriptions, and optional 2D `(x, y)` coordinates.
+- **Weighted Graph Connections**: Connect locations via corridors, doors, junctions, hallways, stairs, elevators, escalators, or ramps with travel distance/cost, directionality (bidirectional or one-way), and wheelchair accessibility flags.
+- **Graph Pathfinding**: Plan optimal routes using **A\*** or **Dijkstra**, compute **up to 3 shortest alternative routes** (Yen's algorithm), enforce **step-free / accessible-only** filtering, and handle disconnected or isolated locations gracefully.
+- **Step-by-Step Building Directions**: Generates clear human-readable instructions including connection types, floor transitions, and relative turn hints (when coordinates are provided).
+- **Route Deviation & Automatic Recalculation**: Detects when a newly localized position deviates from the active route and automatically recalculates a path to the destination.
+- **JSON Map Import / Export**: Export environment maps to JSON and import maps into new environments.
+
+### 2. Image-Based Visual Localization
+- **Multi-Angle Reference Registration**: Attach multiple reference photos with viewing angle labels (e.g., `Front`, `Entrance`, `North Corridor`) to any registered location.
+- **ORB Feature Matching & Geometric Verification**: Extracts ORB keypoints and descriptors with optional CLAHE lighting normalization, matches via BFMatcher + Lowe's ratio test, and verifies geometry with RANSAC homography inliers.
+- **Image Quality Diagnostics**: Evaluates blur (Laplacian variance), brightness, and contrast, issuing clear warnings on blurry, dark, overexposed, or low-contrast inputs.
+- **Strict Unknown-Location Rejection**: Rejects localization (`Unknown / Insufficient Confidence`) when good matches, confidence score, or separation over competing locations fall below configurable thresholds.
+- **Visual Match Preview**: Renders side-by-side matched keypoints between the query frame and the best matching reference image.
+
+### 3. Local Camera & Obstacle Avoidance (Preserved & Integrated)
+- **Flexible Inputs**: Upload image, browser camera photo (`st.camera_input`), prerecorded video frame selector, local OpenCV webcam snapshot, and optional continuous browser WebRTC streaming.
+- **Object Detection**: Cached Ultralytics YOLO (`yolo11n.pt` / `yolov8n.pt`) with adjustable confidence and COCO class filtering.
+- **Optional Perception Models**: SegFormer B0 ADE20K semantic segmentation and Depth Anything V2 Small relative proximity estimation (relative proximity only, never calibrated metric distances).
+- **Free-Space & Local Grid Planning**: Builds a 0-free / 1-blocked occupancy grid (using semantic walkable classes or a clearly labeled central-corridor heuristic fallback) and plans local collision-free paths with A\* or Dijkstra without diagonal corner-cutting.
+- **Clear Architectural Separation**: Local camera-plane obstacle warnings are explicitly separated from building-wide graph connectivity.
+
+---
+
+## Architecture
 
 ```text
 ComputerVisionNavigation/
-├── app.py
-├── config.py
-├── requirements.txt
-├── requirements-vision.txt
-├── requirements-live.txt
-├── README.md
+├── app.py                        # Streamlit entrypoint, sidebar controls, and page routing
+├── config.py                     # Shared constants, building/location types, and AppConfig
+├── requirements.txt              # Core runtime dependencies
+├── requirements-vision.txt       # Optional YOLO, PyTorch, SegFormer, Depth Anything V2
+├── requirements-live.txt         # Optional streamlit-webrtc live browser streaming
 ├── modules/
-│   ├── camera.py
-│   ├── detection.py
-│   ├── segmentation.py
-│   ├── depth_estimation.py
-│   ├── free_space.py
-│   ├── pathfinding.py
-│   ├── navigation.py
-│   └── visualization.py
-├── models/
-├── assets/
+│   ├── storage.py                # SQLite persistence, image/descriptor cache, JSON import/export
+│   ├── localization.py           # Modular BaseVisualLocalizer + ORBVisualLocalizer & quality checks
+│   ├── indoor_map.py             # Weighted IndoorMap graph, A*, Dijkstra, Yen's alternatives, rerouting
+│   ├── pipeline.py               # Local frame analysis orchestrator and runtime capability checks
+│   ├── ui_pages.py               # Streamlit page renderers (Dashboard, Navigation, Lab, Admin, Analytics, Settings)
+│   ├── camera.py                 # Image decoding, video sampling, OpenCV webcam, optional WebRTC
+│   ├── detection.py              # Ultralytics YOLO inference and record filtering
+│   ├── segmentation.py           # SegFormer semantic segmentation
+│   ├── depth_estimation.py       # Depth Anything V2 relative proximity estimation
+│   ├── free_space.py             # Walkable/obstacle mask fusion and occupancy grid builder
+│   ├── pathfinding.py            # Grid-based A* and Dijkstra with corner-cutting prevention
+│   ├── navigation.py             # Local relative steering instructions and obstacle safety summary
+│   └── visualization.py          # Detection, depth, free-space, ORB match, and 2D indoor map figures
+├── data/                         # Created at runtime: navigation.db, reference images, ORB feature cache
 └── tests/
     ├── test_detection.py
     ├── test_free_space.py
+    ├── test_indoor_map.py
+    ├── test_localization.py
+    ├── test_navigation.py
     ├── test_pathfinding.py
-    └── test_navigation.py
+    └── test_storage_and_integration.py
 ```
 
-## Install on Windows
+---
 
-Use Python 3.11 or newer. From a PowerShell terminal in this folder:
+## Technologies Used
+
+- **UI & Visualization**: Streamlit, Matplotlib, Pillow, Pandas
+- **Computer Vision & Localization**: OpenCV (`cv2` ORB, BFMatcher, RANSAC Homography, CLAHE), NumPy
+- **Optional Deep Vision**: Ultralytics YOLO, PyTorch, Hugging Face Transformers (SegFormer B0, Depth Anything V2 Small)
+- **Live Streaming (Optional)**: `streamlit-webrtc`, `av`
+- **Persistence & Routing**: SQLite (`sqlite3`), JSON, Python `heapq` (Dijkstra, A\*, Yen's K-shortest paths)
+
+---
+
+## Installation Instructions
+
+Requires **Python 3.11+**. From a PowerShell terminal in the repository root:
 
 ```powershell
 py -3.11 -m venv .venv
@@ -53,69 +90,91 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Start the dashboard:
-
-```powershell
-streamlit run app.py
-```
-
-### Optional pretrained models
-
-To enable YOLO, segmentation, and monocular depth, install:
+### Optional Pretrained Vision Models (YOLO, SegFormer, Depth Anything V2)
 
 ```powershell
 pip install -r requirements-vision.txt
 ```
 
-The first use downloads model weights to the normal Ultralytics / Hugging Face cache. The app caches loaded models in memory and will continue to launch if these optional packages or weights are missing. Enable segmentation and depth individually in the sidebar.
+Model weights download automatically on first use. The application starts and runs indoor mapping, ORB localization, heuristic free-space analysis, and graph navigation even without these optional packages.
 
-For live browser-camera streaming, install:
+### Optional Live Browser Webcam Streaming
 
 ```powershell
 pip install -r requirements-live.txt
 ```
 
-Then select **Analyze frame → Live webcam** and allow browser camera access. Use **Webcam snapshot** and choose a device index if continuous streaming is unavailable. Local video camera access depends on operating-system permissions; on remote deployments, WebRTC also requires HTTPS and suitable STUN/TURN connectivity.
+---
 
-## How to use
-
-1. Open **Analyze frame**.
-2. Choose **Upload image**, **Take a photo**, **Video file**, **Webcam snapshot**, or **Live webcam**. With a video, select the frame to analyze.
-3. Adjust confidence, classes, optional models, grid resolution, and planner in the sidebar.
-4. Select a target row and column. The default target is at the far edge; the start is near the camera at the lower center.
-5. Select **Analyze selected frame**. Review detection, segmentation/depth, free-space, and path-overlay tabs.
-6. Use **Navigation** for the path and instructions; use **Analytics** to compare A* and Dijkstra.
-7. For a moving scene, choose another video timestamp and analyze that frame again. The free-space grid and route are recalculated from the new detections.
-
-## Architecture and algorithms
-
-- **Detection:** Small pretrained YOLO model, confidence filtering, and reusable detection records.
-- **Segmentation:** SegFormer B0 trained on ADE20K supplies semantic pixel classes. Road-like labels are treated as candidate walkable surface.
-- **Depth:** Depth Anything V2 Small estimates relative depth. The colored map ranks pixels by relative proximity; it is not calibrated to physical distance.
-- **Free space:** When semantic output is available, only detected road/sidewalk/floor/path pixels are candidates. Detected objects are expanded into safety buffers. Otherwise a clearly labeled central-corridor heuristic is used, and all unknown pixels stay blocked.
-- **Occupancy grid:** Each cell is free (0) only when enough of that cell is candidate walkable area and its blocked-pixel ratio is low; otherwise it is blocked (1).
-- **Pathfinding:** A* uses Euclidean/octile-style cost estimates for 8-way movement, or Manhattan cost for 4-way movement. Diagonal moves cannot cut between two blocked cardinal neighbors. Dijkstra is included as a comparison.
-- **Navigation:** Grid-path heading changes are converted into relative forward/left/right instructions. They refer to the selected camera view, not compass directions.
-- **Caching:** Model loaders are cached. Video frames are sampled and cached; the app does not re-run inference on every Streamlit rerun.
-
-## Data and model sources
-
-- YOLO uses pretrained COCO weights from Ultralytics; its class list is selectable.
-- Segmentation uses the NVIDIA SegFormer B0 ADE20K checkpoint: https://huggingface.co/nvidia/segformer-b0-finetuned-ade-512-512
-- Relative depth uses Depth Anything V2 Small: https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf
-- No dataset training or paid API is required.
-
-## Tests
-
-Run the algorithm and output-format tests with the standard library:
+## How to Run the Application
 
 ```powershell
-python -m unittest discover -s tests -v
+.\.venv\Scripts\Activate.ps1
+streamlit run app.py
 ```
 
-The test suite covers detection record filtering, occupancy-grid convention, nearest free cell, A*, Dijkstra, no-path handling, diagonal corner-cutting prevention, and navigation instruction generation.
+Open the local URL printed by Streamlit (typically `http://localhost:8501`).
 
-## Limitations
+---
 
-This is an academic prototype, not a validated safety system. A single RGB camera cannot guarantee free space or metric depth. Semantic predictions can be wrong; the fallback corridor is only a conservative visual heuristic. Object boxes may not correspond to the ground footprint. Paths are in image-grid cells, not metres, and camera motion may invalidate an image-plane route. Re-analyze later video frames to update obstacle occupancy. Validate outputs in a controlled environment before any real-world navigation use.
+## User Guide
 
+### 1. Register an Indoor Environment
+1. Open **Environment & Map Manager** from the sidebar.
+2. Under **Environments & Import/Export**, enter an **Environment Name** (e.g., *City General Hospital*, *Terminal 2*), select a **Building Type**, and click **Create Environment**.
+3. Ensure the environment is selected under **Active Environment** in the sidebar.
+
+### 2. Add Locations and Reference Images
+1. Switch to the **Locations & Reference Images** tab.
+2. Fill in **Location Name**, **Floor / Level**, **Category**, optional `(x, y)` coordinates, and click **Register Location**.
+3. Select the location on the right, enter a **Viewing angle / label** (e.g., `Front View`, `Hallway Entrance`), and upload one or more images (or capture via camera/webcam).
+4. Review the automatic quality score and ORB keypoint count shown for each saved reference image.
+
+### 3. Connect Locations
+1. Switch to the **Connections & Map Preview** tab.
+2. Select **From** and **To** locations, set **Distance / Cost**, **Connection Type** (`corridor`, `door`, `junction`, `stairs`, `elevator`, etc.), **Bidirectional**, and **Wheelchair Accessible** flags, then click **Save Connection**.
+3. Inspect the **Indoor Map Graph** preview and check for any isolated or disconnected locations.
+
+### 4. Navigate Between Locations
+1. Open **Navigate Indoor Map**.
+2. Choose **Visual Localization (Camera / Image)** and upload/capture a frame (or choose **Manual Starting Location**).
+3. Select your **Destination**, map routing algorithm (**A\*** or **Dijkstra**), and optional **Accessible / step-free only** filter.
+4. Click **Localize, Route & Check Obstacles** to view:
+   - Identified location, confidence score, quality metrics, and ORB keypoint match visualization.
+   - 2D indoor map with primary and alternative routes plus step-by-step building directions.
+   - Automatic deviation detection and route recalculation when you localize at a new off-route location.
+   - Local camera-frame obstacle warnings and free-space analysis.
+
+---
+
+## Running Tests
+
+Run the full unit and integration test suite using Python's standard `unittest`:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The test suite verifies:
+- SQLite persistence across restarts, JSON import/export, and corrupted DB / missing cache recovery
+- ORB visual localization, multi-angle support, blur/dark/blank quality rejection, and unknown-location rejection
+- Indoor map graph validation, A\* and Dijkstra optimality, accessibility filtering, alternative routes, disconnected graphs, directions, and deviation recalculation
+- YOLO detection record filtering, occupancy grid generation, grid pathfinding (A\* & Dijkstra), and local navigation instructions
+
+---
+
+## Known Limitations
+
+- **Visual Feature Sensitivity**: ORB relies on textured visual corners/landmarks; plain blank walls, severe motion blur, extreme darkness, or visually identical corridors may fail to localize or trigger ambiguous-match rejection.
+- **No Metric Scale from Monocular Camera**: Relative depth estimates and image-plane free-space grids are not calibrated in metres and do not replace certified safety sensors or LiDAR/SLAM hardware.
+- **Optional Deep Models**: YOLO, SegFormer, and Depth Anything V2 require installing `requirements-vision.txt` and downloading weights on first use; without them, local obstacle detection is gracefully skipped and free space uses the labeled central-corridor heuristic.
+- **Static Reference Database**: Significant physical renovations, lighting changes, or relocated signage may require adding updated reference images for affected locations.
+
+---
+
+## Future Improvements
+
+- Plug-in deep image-embedding localization backend (e.g., CLIP / DINOv2 / NetVLAD) alongside ORB via the `BaseVisualLocalizer` interface for stronger invariance to lighting and viewpoint changes.
+- Multi-floor SVG/CAD floorplan overlay image alignment for visual coordinate picking.
+- Continuous sequential localization tracking over live WebRTC video streams with temporal smoothing.
+- Voice-guided turn-by-turn audio cues and mobile-first responsive layout.
