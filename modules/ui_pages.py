@@ -478,6 +478,8 @@ def render_indoor_navigation(
             if frame_rgb is not None and not st.session_state.get("nav_realtime_video_play"):
                 st.image(frame_rgb, caption=f"Query input: {frame_label}", width="stretch")
 
+        live_cam_section = st.container()
+
         st.markdown("#### 2. Select Destination & Planner")
         default_dest_idx = min(1, len(loc_ids) - 1)
         prev_dest = st.session_state.get("selected_destination_id")
@@ -535,6 +537,9 @@ def render_indoor_navigation(
             st.session_state.pop("active_route_plan", None)
             st.session_state.pop("deviation_report", None)
             st.session_state["nav_realtime_video_play"] = False
+            old_reader = st.session_state.pop("persistent_webcam_reader", None)
+            if old_reader is not None:
+                old_reader.release()
             st.rerun()
 
         all_conns = storage.list_connections(env_id)
@@ -604,79 +609,106 @@ def render_indoor_navigation(
                 uk_shoe_size=float(walk_cfg.get("uk_shoe_size", 8.0)),
             )
 
-        if loc_mode == "Live Camera Stream (Real-Time)":
-            st.info(
-                "Real-time continuous mobile/desktop navigation is active. "
-                "Open via HTTPS on mobile (`python scripts/start_mobile_https.py`) so rear camera, compass, and voice work."
-            )
-            if vision_settings.get("use_detection"):
-                st.caption(
-                    "Tip: Uncheck **Enable YOLO detection** in the sidebar for faster CPU live tracking (~3-4 FPS)."
-                )
-            rt_cam_src = st.radio(
-                "Real-time camera backend",
-                ["Browser WebRTC Stream", "Local OpenCV Webcam Polling"],
-                horizontal=True,
-                key="nav_rt_cam_backend",
-            )
-            if rt_cam_src == "Browser WebRTC Stream":
-                cam_face = st.radio(
-                    "Phone / Browser camera lens",
-                    ["Rear Camera (environment)", "Front Camera (user)"],
-                    horizontal=True,
-                    key="nav_rt_facing",
-                )
-                facing_mode = "user" if "Front" in cam_face else "environment"
-                if camera.webrtc_available():
-                    render_realtime_webrtc_navigator(
-                        rt_ctrl,
-                        key=f"rt_nav_{env_id}",
-                        use_detection=vision_settings["use_detection"],
-                        confidence=vision_settings["confidence"],
-                        facing_mode=facing_mode,
-                    )
-                else:
-                    st.warning("`streamlit-webrtc` / `av` not installed; switch to Local OpenCV Webcam Polling.")
-            else:
-                st.number_input("Webcam index", min_value=0, max_value=5, value=0, step=1, key="nav_rt_cam_idx")
-                st.toggle("Enable live webcam polling", value=True, key="nav_rt_webcam_poll")
+        if loc_mode != "Live Camera Stream (Real-Time)":
+            old_reader = st.session_state.pop("persistent_webcam_reader", None)
+            if old_reader is not None:
+                old_reader.release()
 
-            stride_est = (
-                estimate_walking_metrics(
-                    1.0,
-                    is_calibrated=True,
-                    profile=str(walk_cfg.get("profile", "men")),
-                    uk_shoe_size=float(walk_cfg.get("uk_shoe_size", 8.0)),
-                ).get("stride_length_m")
-                or 0.65
-            )
-            components.html(render_mobile_sensor_hud_html(stride_length_m=float(stride_est)), height=74)
-            dr1, dr2 = st.columns(2)
-            step_n = 1 if dr1.button("+1 Step Forward (Dead-Reckon)", key="nav_dr_step1", width="stretch") else 0
-            if dr2.button("+3 Steps Forward", key="nav_dr_step3", width="stretch"):
-                step_n = 3
-            if step_n > 0:
-                if rt_ctrl.dead_reckoning.pos_xy is None and st.session_state.get("user_pos_xy") is not None:
-                    rt_ctrl.dead_reckoning.set_visual_anchor(
-                        st.session_state["user_pos_xy"],
-                        st.session_state.get("user_heading_deg") or 0.0,
+        with live_cam_section:
+            if loc_mode == "Live Camera Stream (Real-Time)":
+                st.info(
+                    "Live camera tracking is active — select your destination right below to follow turn-by-turn cues."
+                )
+                if vision_settings.get("use_detection"):
+                    st.caption(
+                        "Tip: Uncheck **Enable YOLO detection** in the sidebar for faster CPU live tracking (~3-4 FPS)."
                     )
-                    if st.session_state.get("active_route_plan"):
-                        rt_ctrl._active_plan = st.session_state["active_route_plan"]
-                dr_state = rt_ctrl.step_forward(steps=step_n, stride_length_m=float(stride_est))
-                if dr_state.get("user_pos_xy") is not None:
-                    st.session_state["user_pos_xy"] = dr_state["user_pos_xy"]
-                    if dr_state.get("location_id"):
-                        st.session_state["current_location_id"] = dr_state["location_id"]
-                    if dr_state.get("plan"):
-                        st.session_state["active_route_plan"] = dr_state["plan"]
-                        st.session_state["active_route_env_id"] = env_id
-                    if dr_state.get("deviation") is not None:
-                        st.session_state["deviation_report"] = dr_state["deviation"]
+                rt_cam_src = st.radio(
+                    "Real-time camera backend",
+                    ["Browser WebRTC Stream", "Local OpenCV Webcam Polling"],
+                    horizontal=True,
+                    key="nav_rt_cam_backend",
+                )
+                if rt_cam_src == "Browser WebRTC Stream":
+                    old_reader = st.session_state.pop("persistent_webcam_reader", None)
+                    if old_reader is not None:
+                        old_reader.release()
+                    cam_face = st.radio(
+                        "Phone / Browser camera lens",
+                        ["Rear Camera (environment)", "Front Camera (user)"],
+                        horizontal=True,
+                        key="nav_rt_facing",
+                    )
+                    facing_mode = "user" if "Front" in cam_face else "environment"
+                    if camera.webrtc_available():
+                        should_play = nav_state not in {"paused", "stopped"}
+                        webrtc_ctx = render_realtime_webrtc_navigator(
+                            rt_ctrl,
+                            key=f"rt_nav_{env_id}",
+                            use_detection=vision_settings["use_detection"],
+                            confidence=vision_settings["confidence"],
+                            facing_mode=facing_mode,
+                            desired_playing_state=should_play,
+                        )
+                        if webrtc_ctx is not None and not webrtc_ctx.state.playing and should_play:
+                            st.caption(
+                                "Waiting for browser camera access: click **Allow** if prompted (or click **START** above). "
+                                "In an embedded preview pane or HTTP phone link, open Chrome/Edge at `localhost:8501` "
+                                "(or HTTPS mobile launcher) or switch below."
+                            )
+
+                            def _switch_to_opencv_cam() -> None:
+                                st.session_state["nav_rt_cam_backend"] = "Local OpenCV Webcam Polling"
+
+                            st.button(
+                                "Switch to Laptop Webcam (OpenCV)",
+                                key="nav_switch_opencv_btn",
+                                on_click=_switch_to_opencv_cam,
+                                width="stretch",
+                            )
+                    else:
+                        st.warning("`streamlit-webrtc` / `av` not installed; switch to Local OpenCV Webcam Polling.")
                 else:
-                    st.warning(
-                        "Walk anchor not initialized yet — localize once visually or select a manual start first."
-                    )
+                    st.number_input("Webcam index", min_value=0, max_value=5, value=0, step=1, key="nav_rt_cam_idx")
+                    st.toggle("Enable live webcam polling", value=True, key="nav_rt_webcam_poll")
+                    st.caption("Live laptop camera feed updates automatically in the right-hand navigation HUD.")
+
+                stride_est = (
+                    estimate_walking_metrics(
+                        1.0,
+                        is_calibrated=True,
+                        profile=str(walk_cfg.get("profile", "men")),
+                        uk_shoe_size=float(walk_cfg.get("uk_shoe_size", 8.0)),
+                    ).get("stride_length_m")
+                    or 0.65
+                )
+                components.html(render_mobile_sensor_hud_html(stride_length_m=float(stride_est)), height=74)
+                dr1, dr2 = st.columns(2)
+                step_n = 1 if dr1.button("+1 Step Forward (Dead-Reckon)", key="nav_dr_step1", width="stretch") else 0
+                if dr2.button("+3 Steps Forward", key="nav_dr_step3", width="stretch"):
+                    step_n = 3
+                if step_n > 0:
+                    if rt_ctrl.dead_reckoning.pos_xy is None and st.session_state.get("user_pos_xy") is not None:
+                        rt_ctrl.dead_reckoning.set_visual_anchor(
+                            st.session_state["user_pos_xy"],
+                            st.session_state.get("user_heading_deg") or 0.0,
+                        )
+                        if st.session_state.get("active_route_plan"):
+                            rt_ctrl._active_plan = st.session_state["active_route_plan"]
+                    dr_state = rt_ctrl.step_forward(steps=step_n, stride_length_m=float(stride_est))
+                    if dr_state.get("user_pos_xy") is not None:
+                        st.session_state["user_pos_xy"] = dr_state["user_pos_xy"]
+                        if dr_state.get("location_id"):
+                            st.session_state["current_location_id"] = dr_state["location_id"]
+                        if dr_state.get("plan"):
+                            st.session_state["active_route_plan"] = dr_state["plan"]
+                            st.session_state["active_route_env_id"] = env_id
+                        if dr_state.get("deviation") is not None:
+                            st.session_state["deviation_report"] = dr_state["deviation"]
+                    else:
+                        st.warning(
+                            "Walk anchor not initialized yet — localize once visually or select a manual start first."
+                        )
 
         st.caption("Quick Nearest-Facility Route")
         qf1, qf2, qf3 = st.columns(3)
@@ -1219,7 +1251,10 @@ def render_indoor_navigation(
                 assert rt_ctrl is not None
                 live_rgb = None
                 if is_nav_paused:
-                    st.info("Navigation is **Paused**. Click **Resume Navigation** to continue live tracking.")
+                    paused_reader = st.session_state.get("persistent_webcam_reader")
+                    if paused_reader is not None:
+                        paused_reader.release()
+                    st.info("Navigation is **Paused**. Click **Resume** to continue live tracking.")
                 elif is_rt_video and rt_video_samples:
                     idx = int(st.session_state.get("nav_rt_vid_idx", 0)) % len(rt_video_samples)
                     sec, bgr = rt_video_samples[idx]
@@ -1242,7 +1277,12 @@ def render_indoor_navigation(
                     and st.session_state.get("nav_rt_webcam_poll", True)
                 ):
                     try:
-                        live_rgb = camera.capture_webcam(int(st.session_state.get("nav_rt_cam_idx", 0)))
+                        cam_idx = int(st.session_state.get("nav_rt_cam_idx", 0))
+                        reader = st.session_state.get("persistent_webcam_reader")
+                        if reader is None:
+                            reader = camera.PersistentWebcamReader(cam_idx)
+                            st.session_state["persistent_webcam_reader"] = reader
+                        live_rgb = reader.read_rgb(cam_idx)
                         rt_ctrl.process_frame(
                             live_rgb,
                             force=True,

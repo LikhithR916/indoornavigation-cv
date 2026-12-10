@@ -737,6 +737,7 @@ def render_realtime_webrtc_navigator(
     use_detection: bool = False,
     confidence: float = 0.35,
     facing_mode: str = "environment",
+    desired_playing_state: bool | None = True,
 ):
     """Stream browser webcam continuously through RealtimeNavigationController with live HUD."""
     try:
@@ -760,5 +761,7 @@ def render_realtime_webrtc_navigator(
         video_frame_callback=video_frame_callback,
         rtc_configuration=get_webrtc_rtc_configuration(),
         media_stream_constraints=build_mobile_video_constraints(facing_mode),
+        desired_playing_state=desired_playing_state,
+        video_html_attrs={"autoPlay": True, "playsInline": True, "muted": True},
         async_processing=True,
     )

@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from typing import Any
 
@@ -53,13 +54,24 @@ def sample_video_bytes(data: bytes, suffix: str = ".mp4", max_frames: int = 120)
         Path(filename).unlink(missing_ok=True)
 
 
+def _open_cv2_capture(camera_index: int):
+    import cv2
+
+    if sys.platform.startswith("win"):
+        cap = cv2.VideoCapture(int(camera_index), cv2.CAP_DSHOW)
+        if cap.isOpened():
+            return cap
+        cap.release()
+    return cv2.VideoCapture(int(camera_index))
+
+
 def capture_webcam(camera_index: int = 0):
     """Capture a single RGB frame from a local OpenCV camera index."""
     try:
         import cv2
     except ImportError as exc:
         raise RuntimeError("Install OpenCV to use a webcam.") from exc
-    camera = cv2.VideoCapture(int(camera_index))
+    camera = _open_cv2_capture(int(camera_index))
     try:
         if not camera.isOpened():
             raise RuntimeError(
@@ -71,6 +83,42 @@ def capture_webcam(camera_index: int = 0):
         return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     finally:
         camera.release()
+
+
+class PersistentWebcamReader:
+    """Keep an OpenCV VideoCapture handle open across polling frames on Windows/Linux."""
+
+    def __init__(self, camera_index: int = 0) -> None:
+        self.camera_index = int(camera_index)
+        self._cap: Any = None
+
+    def read_rgb(self, camera_index: int | None = None) -> np.ndarray:
+        try:
+            import cv2
+        except ImportError as exc:
+            raise RuntimeError("Install OpenCV to use a webcam.") from exc
+        idx = self.camera_index if camera_index is None else int(camera_index)
+        if self._cap is None or idx != self.camera_index or not self._cap.isOpened():
+            self.release()
+            self.camera_index = idx
+            self._cap = _open_cv2_capture(idx)
+        if not self._cap or not self._cap.isOpened():
+            self.release()
+            raise RuntimeError(
+                f"Camera {idx} could not be opened. Check OS camera privacy settings, close other apps using the webcam, or try another index."
+            )
+        ok, frame = self._cap.read()
+        if not ok or frame is None:
+            raise RuntimeError(f"Camera {idx} opened but did not return a video frame.")
+        return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+    def release(self) -> None:
+        if self._cap is not None:
+            try:
+                self._cap.release()
+            except Exception:
+                pass
+            self._cap = None
 
 
 def webrtc_available() -> bool:
@@ -147,5 +195,7 @@ def render_live_webrtc(
         video_frame_callback=video_frame_callback,
         rtc_configuration=get_webrtc_rtc_configuration(),
         media_stream_constraints=build_mobile_video_constraints(facing_mode),
+        desired_playing_state=True,
+        video_html_attrs={"autoPlay": True, "playsInline": True, "muted": True},
         async_processing=True,
     )
