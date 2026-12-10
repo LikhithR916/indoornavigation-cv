@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from typing import Any
 
 import cv2
 import matplotlib.pyplot as plt
@@ -218,12 +217,12 @@ def indoor_map_figure(
 ):
     """Render an indoor map graph showing locations, connections, distances, and active routes."""
     fig, ax = plt.subplots(figsize=(9.5, 5.6))
-    fig.patch.set_facecolor("#0b1220")
-    ax.set_facecolor("#0f172a")
+    fig.patch.set_facecolor("#ffffff")
+    ax.set_facecolor("#f8fafc")
 
     pos = _compute_layout(indoor_map)
     if not pos:
-        ax.text(0.5, 0.5, "No locations registered in this environment yet.", color="#94a3b8", ha="center", va="center")
+        ax.text(0.5, 0.5, "No locations registered in this environment yet.", color="#475569", ha="center", va="center")
         ax.set_axis_off()
         return fig
 
@@ -254,12 +253,12 @@ def indoor_map_figure(
         is_alt = (u, v) in alt_edges
 
         if is_primary:
-            color, lw, ls, zorder = "#38bdf8", 3.6, "-", 4
+            color, lw, ls, zorder = "#1d4ed8", 3.6, "-", 4
         elif is_alt:
             color, lw, ls, zorder = "#f59e0b", 2.2, "--", 3
         else:
-            color = "#475569" if detail.get("accessible", True) else "#94a3b8"
-            lw = 1.5
+            color = "#93c5fd" if detail.get("accessible", True) else "#a855f7"
+            lw = 1.6
             ls = "-" if detail.get("accessible", True) else ":"
             zorder = 1
 
@@ -281,10 +280,10 @@ def indoor_map_figure(
             my,
             edge_label,
             fontsize=7.5,
-            color="#e2e8f0" if is_primary else "#94a3b8",
+            color="#1e3a8a" if is_primary else "#475569",
             ha="center",
             va="center",
-            bbox=dict(boxstyle="round,pad=0.18", facecolor="#0f172a", edgecolor="none", alpha=0.8),
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="#ffffff", edgecolor="#dbeafe", alpha=0.92),
             zorder=5,
         )
 
@@ -292,13 +291,13 @@ def indoor_map_figure(
     for loc_id, (x, y) in pos.items():
         loc = indoor_map.locations[loc_id]
         if loc_id == current_location_id:
-            node_color, edge_color, size = "#22c55e", "#dcfce7", 290
+            node_color, edge_color, size = "#16a34a", "#bbf7d0", 290
         elif loc_id == destination_id:
-            node_color, edge_color, size = "#f43f5e", "#ffe4e6", 290
+            node_color, edge_color, size = "#dc2626", "#fecaca", 290
         elif loc_id in route_set:
-            node_color, edge_color, size = "#0284c7", "#bae6fd", 230
+            node_color, edge_color, size = "#1d4ed8", "#bfdbfe", 230
         else:
-            node_color, edge_color, size = "#1e293b", "#64748b", 180
+            node_color, edge_color, size = "#2563eb", "#ffffff", 180
 
         ax.scatter([x], [y], s=size, c=node_color, edgecolors=edge_color, linewidths=2.0, zorder=6)
         label = f"{loc['name']}\n[{loc.get('floor', 'Ground')}]"
@@ -308,7 +307,7 @@ def indoor_map_figure(
             f"  {label}",
             fontsize=8.5,
             fontweight="bold" if loc_id in {current_location_id, destination_id} else "normal",
-            color="#f8fafc",
+            color="#0f294a",
             va="bottom",
             ha="left",
             zorder=7,
@@ -320,10 +319,10 @@ def indoor_map_figure(
     pad_y = max(2.5, (max(ys) - min(ys)) * 0.18)
     ax.set_xlim(min(xs) - pad_x, max(xs) + pad_x)
     ax.set_ylim(min(ys) - pad_y, max(ys) + pad_y)
-    ax.grid(True, linestyle="--", alpha=0.18, color="#64748b")
-    ax.tick_params(colors="#64748b", labelsize=8)
-    ax.set_title(title or f"{indoor_map.name} ({indoor_map.building_type})", color="#f1f5f9", fontsize=11, pad=10)
+    ax.grid(True, linestyle="--", alpha=0.35, color="#cbd5e1")
+    ax.tick_params(colors="#475569", labelsize=8)
+    ax.set_title(title or f"{indoor_map.name} ({indoor_map.building_type})", color="#0f294a", fontsize=11, pad=10)
     for spine in ax.spines.values():
-        spine.set_color("#334155")
+        spine.set_color("#bfdbfe")
     fig.tight_layout()
     return fig

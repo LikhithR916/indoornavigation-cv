@@ -1,4 +1,5 @@
 """Shared frame analysis pipeline and runtime dependency diagnostics."""
+
 from __future__ import annotations
 
 import hashlib
@@ -114,6 +115,9 @@ def check_runtime_capabilities() -> dict[str, Any]:
     has_transformers = importlib.util.find_spec("transformers") is not None
     has_torch = importlib.util.find_spec("torch") is not None
     has_webrtc = importlib.util.find_spec("streamlit_webrtc") is not None and importlib.util.find_spec("av") is not None
+    has_pycolmap = importlib.util.find_spec("pycolmap") is not None
+    has_easyocr = importlib.util.find_spec("easyocr") is not None
+    has_paddleocr = importlib.util.find_spec("paddleocr") is not None
 
     cuda_available = False
     if has_torch:
@@ -126,6 +130,9 @@ def check_runtime_capabilities() -> dict[str, Any]:
 
     return {
         "opencv_orb": has_cv2,
+        "pycolmap": has_pycolmap,
+        "ocr_easyocr": has_easyocr,
+        "ocr_paddleocr": has_paddleocr,
         "yolo": has_ultralytics,
         "segmentation": has_torch and has_transformers,
         "depth": has_torch and has_transformers,

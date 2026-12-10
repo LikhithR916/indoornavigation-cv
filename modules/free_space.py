@@ -33,12 +33,7 @@ def nearest_free_cell(grid, desired):
     r, c = int(desired[0]), int(desired[1])
     if 0 <= r < rows and 0 <= c < cols and grid[r][c] == 0:
         return r, c
-    candidates = [
-        (abs(rr - r) + abs(cc - c), rr, cc)
-        for rr in range(rows)
-        for cc in range(cols)
-        if grid[rr][cc] == 0
-    ]
+    candidates = [(abs(rr - r) + abs(cc - c), rr, cc) for rr in range(rows) for cc in range(cols) if grid[rr][cc] == 0]
     if not candidates:
         return None
     _, rr, cc = min(candidates)
@@ -51,12 +46,14 @@ def _heuristic_walkable(shape):
     h, w = shape
     mask = np.zeros((h, w), dtype=np.uint8)
     polygon = np.array(
-        [[
-            [int(0.43 * w), int(0.42 * h)],
-            [int(0.57 * w), int(0.42 * h)],
-            [int(0.94 * w), int(0.99 * h)],
-            [int(0.06 * w), int(0.99 * h)],
-        ]],
+        [
+            [
+                [int(0.43 * w), int(0.42 * h)],
+                [int(0.57 * w), int(0.42 * h)],
+                [int(0.94 * w), int(0.99 * h)],
+                [int(0.06 * w), int(0.99 * h)],
+            ]
+        ],
         dtype=np.int32,
     )
     cv2.fillPoly(mask, polygon, 1)

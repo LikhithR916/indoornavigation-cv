@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from io import BytesIO
+import json
+import os
 from pathlib import Path
 import tempfile
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -80,12 +83,39 @@ def webrtc_available() -> bool:
         return False
 
 
+def get_webrtc_rtc_configuration() -> dict[str, Any]:
+    """Return ICE server config for browser WebRTC (override via INDNAV_ICE_SERVERS_JSON)."""
+    raw = os.environ.get("INDNAV_ICE_SERVERS_JSON", "").strip()
+    if raw:
+        try:
+            servers = json.loads(raw)
+            if isinstance(servers, list):
+                return {"iceServers": servers}
+        except Exception:
+            pass
+    return {"iceServers": [{"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]}]}
+
+
+def build_mobile_video_constraints(facing_mode: str = "environment") -> dict[str, Any]:
+    """Build WebRTC media constraints preferring rear ('environment') camera on phones."""
+    mode = "user" if str(facing_mode).strip().lower() == "user" else "environment"
+    return {
+        "video": {
+            "facingMode": {"ideal": mode},
+            "width": {"ideal": 640},
+            "height": {"ideal": 480},
+        },
+        "audio": False,
+    }
+
+
 def render_live_webrtc(
     confidence: float = 0.35,
     camera_index: int = 0,
     enabled: bool = True,
     model_name: str = "yolo11n.pt",
     classes=None,
+    facing_mode: str = "environment",
 ):
     """Start browser camera streaming; frames pass through YOLO when its extra is installed."""
     try:
@@ -113,8 +143,9 @@ def render_live_webrtc(
         return av.VideoFrame.from_ndarray(bgr, format="bgr24")
 
     return webrtc_streamer(
-        key=f"navigation-camera-{camera_index}",
+        key=f"navigation-camera-{camera_index}-{facing_mode}",
         video_frame_callback=video_frame_callback,
-        media_stream_constraints={"video": True, "audio": False},
+        rtc_configuration=get_webrtc_rtc_configuration(),
+        media_stream_constraints=build_mobile_video_constraints(facing_mode),
         async_processing=True,
     )

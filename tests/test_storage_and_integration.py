@@ -4,7 +4,6 @@ import unittest
 
 import cv2
 import matplotlib.pyplot as plt
-import numpy as np
 
 from modules.localization import ORBVisualLocalizer, build_reference_records
 from modules.pipeline import analyze_local_frame
@@ -88,7 +87,9 @@ class StorageAndIntegrationTests(unittest.TestCase):
         # 7. Simulate user moving off-route to Sky Lounge -> check deviation & rerouting
         loc_lounge = self.localizer.localize(img_lounge, refs)
         self.assertTrue(loc_lounge["localized"])
-        dev = indoor_map.check_route_deviation(plan["route"], loc_lounge["location_id"], destination_id=gate_a["location_id"])
+        dev = indoor_map.check_route_deviation(
+            plan["route"], loc_lounge["location_id"], destination_id=gate_a["location_id"]
+        )
         self.assertTrue(dev["deviated"])
         self.assertEqual(dev["status"], "rerouted")
         self.assertEqual(dev["plan"]["route"], [lounge["location_id"], gate_a["location_id"]])

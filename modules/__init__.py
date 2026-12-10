@@ -1,2 +1,1 @@
 """Computer vision navigation modules."""
-

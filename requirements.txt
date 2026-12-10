@@ -4,4 +4,7 @@ numpy>=1.26
 pandas>=2.0
 Pillow>=10.0
 matplotlib>=3.8
-
+scipy>=1.11
+argon2-cffi>=23.1
+pycolmap>=3.10
+easyocr>=1.7

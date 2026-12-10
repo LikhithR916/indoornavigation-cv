@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; color: #0f294a; font-family: 'Segoe UI', system-ui, sans-serif; overflow: hidden; }
+  #bar { display: flex; gap: 8px; padding: 8px 12px; background: #eff6ff; border-bottom: 1px solid #bfdbfe; align-items: center; flex-wrap: wrap; }
+  .btn { background: #ffffff; color: #0f294a; border: 1px solid #bfdbfe; border-radius: 8px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .btn.active { border-color: #1d4ed8; color: #ffffff; background: #1d4ed8; }
+  #hint { font-size: 12px; color: #334155; margin-left: auto; }
+  canvas { display: block; width: 100%; height: 420px; cursor: crosshair; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button class="btn active" id="modeMove">Move / Drag Nodes</button>
+  <button class="btn" id="modeConnect">Connect 2 Nodes</button>
+  <button class="btn" id="btnReset">Reset Zoom</button>
+  <span id="hint">Drag any node to reposition; switch to Connect mode to link nodes.</span>
+</div>
+<canvas id="c"></canvas>
+<script>
+function postMsg(type, extra) {
+  window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, extra || {}), "*");
+}
+
+let state = { nodes: [], edges: [], occupancy: null };
+let mode = "move";
+let cam = { x: 0, y: 0, scale: 20 };
+let dragNode = null, panning = false, lastPt = [0, 0], connectFrom = null, seq = 0;
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+function resize() {
+  const w = canvas.parentElement.clientWidth || 720;
+  canvas.width = w * window.devicePixelRatio;
+  canvas.height = 420 * window.devicePixelRatio;
+  draw();
+}
+
+function fitCamera() {
+  let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+  for (const n of state.nodes) { minX = Math.min(minX, n.x); maxX = Math.max(maxX, n.x); minY = Math.min(minY, n.y); maxY = Math.max(maxY, n.y); }
+  if (minX > maxX) { minX = -5; maxX = 5; minY = -5; maxY = 5; }
+  cam.x = (minX + maxX) * 0.5;
+  cam.y = (minY + maxY) * 0.5;
+  const span = Math.max(maxX - minX, maxY - minY, 4.0);
+  cam.scale = (Math.min(canvas.width, canvas.height) * 0.72) / span;
+  draw();
+}
+
+function w2s(wx, wy) {
+  return [canvas.width * 0.5 + (wx - cam.x) * cam.scale, canvas.height * 0.5 - (wy - cam.y) * cam.scale];
+}
+function s2w(sx, sy) {
+  return [cam.x + (sx - canvas.width * 0.5) / cam.scale, cam.y - (sy - canvas.height * 0.5) / cam.scale];
+}
+
+function hitNode(sx, sy) {
+  const rad = 12 * window.devicePixelRatio;
+  for (const n of state.nodes) {
+    const [nx, ny] = w2s(n.x, n.y);
+    if (Math.hypot(sx - nx, sy - ny) <= rad) return n;
+  }
+  return null;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (state.occupancy) {
+    const o = state.occupancy;
+    const cellPx = o.res * cam.scale;
+    for (let r = 0; r < o.rows; r++) {
+      for (let c = 0; c < o.cols; c++) {
+        const val = o.data[r * o.cols + c];
+        const [sx, sy] = w2s(o.origin[0] + c * o.res, o.origin[1] + (r + 1) * o.res);
+        ctx.fillStyle = val === 0 ? "rgba(219,234,254,0.8)" : "rgba(148,163,184,0.32)";
+        ctx.fillRect(sx, sy, Math.ceil(cellPx) + 0.5, Math.ceil(cellPx) + 0.5);
+      }
+    }
+  }
+
+  const byId = {};
+  for (const n of state.nodes) byId[n.id] = n;
+  for (const e of state.edges) {
+    const a = byId[e.u], b = byId[e.v];
+    if (!a || !b) continue;
+    const [x1, y1] = w2s(a.x, a.y), [x2, y2] = w2s(b.x, b.y);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    ctx.strokeStyle = e.disabled ? "#94a3b8" : "#60a5fa";
+    ctx.lineWidth = 2.2 * window.devicePixelRatio;
+    ctx.stroke();
+  }
+
+  for (const n of state.nodes) {
+    const [sx, sy] = w2s(n.x, n.y);
+    ctx.beginPath();
+    ctx.arc(sx, sy, 8 * window.devicePixelRatio, 0, Math.PI * 2);
+    ctx.fillStyle = (connectFrom && connectFrom.id === n.id) ? "#2563eb" : (n.confirmed ? "#1d4ed8" : "#f59e0b");
+    ctx.fill();
+    ctx.lineWidth = 2 * window.devicePixelRatio;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+    ctx.fillStyle = "#0f294a";
+    ctx.font = `600 ${Math.round(11 * window.devicePixelRatio)}px sans-serif`;
+    ctx.fillText(n.name, sx + 11 * window.devicePixelRatio, sy + 4);
+  }
+}
+
+function evPt(e) {
+  const rect = canvas.getBoundingClientRect();
+  return [(e.clientX - rect.left) * window.devicePixelRatio, (e.clientY - rect.top) * window.devicePixelRatio];
+}
+
+canvas.addEventListener("mousedown", e => {
+  const [sx, sy] = evPt(e);
+  const hit = hitNode(sx, sy);
+  if (mode === "connect") {
+    if (hit) {
+      if (!connectFrom) { connectFrom = hit; draw(); }
+      else if (connectFrom.id !== hit.id) {
+        seq += 1;
+        postMsg("streamlit:setComponentValue", { value: { seq, action: "add_edge", source_id: connectFrom.id, target_id: hit.id } });
+        connectFrom = null;
+        draw();
+      } else { connectFrom = null; draw(); }
+    }
+    return;
+  }
+  if (hit) { dragNode = hit; } else { panning = true; lastPt = [sx, sy]; }
+});
+
+window.addEventListener("mousemove", e => {
+  const [sx, sy] = evPt(e);
+  if (dragNode) {
+    const [wx, wy] = s2w(sx, sy);
+    dragNode.x = Number(wx.toFixed(3));
+    dragNode.y = Number(wy.toFixed(3));
+    draw();
+  } else if (panning) {
+    cam.x -= (sx - lastPt[0]) / cam.scale;
+    cam.y += (sy - lastPt[1]) / cam.scale;
+    lastPt = [sx, sy];
+    draw();
+  }
+});
+
+window.addEventListener("mouseup", () => {
+  if (dragNode) {
+    seq += 1;
+    postMsg("streamlit:setComponentValue", { value: { seq, action: "move_node", location_id: dragNode.id, x: dragNode.x, y: dragNode.y } });
+    dragNode = null;
+  }
+  panning = false;
+});
+
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  cam.scale *= e.deltaY < 0 ? 1.15 : 0.87;
+  draw();
+}, { passive: false });
+
+document.getElementById("modeMove").onclick = () => {
+  mode = "move"; connectFrom = null;
+  document.getElementById("modeMove").classList.add("active");
+  document.getElementById("modeConnect").classList.remove("active");
+  draw();
+};
+document.getElementById("modeConnect").onclick = () => {
+  mode = "connect"; connectFrom = null;
+  document.getElementById("modeConnect").classList.add("active");
+  document.getElementById("modeMove").classList.remove("active");
+  draw();
+};
+document.getElementById("btnReset").onclick = fitCamera;
+
+window.addEventListener("message", e => {
+  if (e.data && e.data.type === "streamlit:render") {
+    const args = e.data.args || {};
+    const firstLoad = state.nodes.length === 0;
+    state.nodes = (args.nodes || []).map(n => Object.assign({}, n));
+    state.edges = (args.edges || []).map(ed => Object.assign({}, ed));
+    state.occupancy = args.occupancy || null;
+    resize();
+    if (firstLoad) fitCamera(); else draw();
+    postMsg("streamlit:setFrameHeight", { height: 470 });
+  }
+});
+
+window.addEventListener("resize", resize);
+postMsg("streamlit:componentReady", { apiVersion: 1 });
+postMsg("streamlit:setFrameHeight", { height: 470 });
+</script>
+</body>
+</html>

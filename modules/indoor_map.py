@@ -1,4 +1,5 @@
 """General-purpose graph-based indoor map, route planning, and turn-by-turn directions."""
+
 from __future__ import annotations
 
 from collections import deque
@@ -15,10 +16,14 @@ class IndoorMap:
         name: str = "Indoor Map",
         building_type: str = "Other Indoor Building",
         environment_id: str = "",
+        is_scale_calibrated: bool = False,
+        scale_factor: float = 1.0,
     ) -> None:
         self.name = name
         self.building_type = building_type
         self.environment_id = environment_id
+        self.is_scale_calibrated = bool(is_scale_calibrated)
+        self.scale_factor = float(scale_factor)
         self.locations: dict[str, dict[str, Any]] = {}
         self.connections: dict[str, dict[str, float]] = {}
         self.edge_details: dict[tuple[str, str], dict[str, Any]] = {}
@@ -33,7 +38,12 @@ class IndoorMap:
         description: str = "",
         x: float | None = None,
         y: float | None = None,
+        z: float | None = None,
         reference_images: list[dict[str, Any]] | None = None,
+        node_source: str = "manual",
+        confirmed: bool = True,
+        map_id: str = "",
+        qr_code: str = "",
     ) -> None:
         if not location_id or not str(location_id).strip():
             raise ValueError("location_id must be a non-empty string.")
@@ -48,7 +58,12 @@ class IndoorMap:
             "description": description,
             "x": float(x) if x is not None else None,
             "y": float(y) if y is not None else None,
+            "z": float(z) if z is not None else None,
             "reference_images": list(reference_images or []),
+            "node_source": str(node_source or "manual"),
+            "confirmed": bool(confirmed),
+            "map_id": str(map_id or ""),
+            "qr_code": str(qr_code or "").strip(),
         }
         self.connections[location_id] = {}
 
@@ -61,6 +76,9 @@ class IndoorMap:
         bidirectional: bool = True,
         accessible: bool = True,
         notes: str = "",
+        disabled: bool = False,
+        node_source: str = "manual",
+        confirmed: bool = True,
     ) -> None:
         if location_a not in self.locations or location_b not in self.locations:
             raise ValueError("Both locations must exist before connecting them.")
@@ -76,6 +94,9 @@ class IndoorMap:
             "bidirectional": bool(bidirectional),
             "accessible": bool(accessible),
             "notes": str(notes or ""),
+            "disabled": bool(disabled),
+            "node_source": str(node_source or "manual"),
+            "confirmed": bool(confirmed),
         }
         self.connections[location_a][location_b] = dist
         self.edge_details[(location_a, location_b)] = dict(detail)
@@ -83,8 +104,27 @@ class IndoorMap:
             self.connections[location_b][location_a] = dist
             self.edge_details[(location_b, location_a)] = dict(detail)
 
+    def validate_heuristic_admissibility(self) -> tuple[bool, list[str]]:
+        """Verify every edge weight >= straight-line Euclidean distance between node coords."""
+        violations: list[str] = []
+        for (u, v), detail in self.edge_details.items():
+            loc_u = self.locations.get(u, {})
+            loc_v = self.locations.get(v, {})
+            if (
+                loc_u.get("x") is not None
+                and loc_u.get("y") is not None
+                and loc_v.get("x") is not None
+                and loc_v.get("y") is not None
+            ):
+                euclid = math.hypot(loc_v["x"] - loc_u["x"], loc_v["y"] - loc_u["y"])
+                if detail["distance"] + 1e-6 < euclid:
+                    violations.append(
+                        f"Edge ({u} -> {v}) weight {detail['distance']:.3f} < straight-line {euclid:.3f}."
+                    )
+        return len(violations) == 0, violations
+
     def _compute_heuristic_scale(self) -> float:
-        """Return a conservative scale factor so Euclidean coordinate heuristic stays admissible."""
+        """Return admissible heuristic scale (1.0 when edge weights >= straight-line distance)."""
         ratios: list[float] = []
         for (u, v), detail in self.edge_details.items():
             loc_u = self.locations.get(u, {})
@@ -98,19 +138,17 @@ class IndoorMap:
                 euclid = math.hypot(loc_v["x"] - loc_u["x"], loc_v["y"] - loc_u["y"])
                 if euclid > 1e-6:
                     ratios.append(detail["distance"] / euclid)
-        return min(ratios) if ratios else 0.0
+        if not ratios:
+            return 0.0
+        min_ratio = min(ratios)
+        return 1.0 if min_ratio >= 1.0 - 1e-6 else min_ratio
 
     def _heuristic(self, node_a: str, node_b: str, scale: float) -> float:
         if scale <= 0.0:
             return 0.0
         loc_a = self.locations[node_a]
         loc_b = self.locations[node_b]
-        if (
-            loc_a.get("x") is None
-            or loc_a.get("y") is None
-            or loc_b.get("x") is None
-            or loc_b.get("y") is None
-        ):
+        if loc_a.get("x") is None or loc_a.get("y") is None or loc_b.get("x") is None or loc_b.get("y") is None:
             return 0.0
         return math.hypot(loc_b["x"] - loc_a["x"], loc_b["y"] - loc_a["y"]) * scale
 
@@ -120,6 +158,7 @@ class IndoorMap:
         destination: str,
         algorithm: str = "dijkstra",
         accessible_only: bool = False,
+        avoid_stairs: bool = False,
         avoid_edges: set[tuple[str, str]] | None = None,
         avoid_nodes: set[str] | None = None,
     ) -> list[str]:
@@ -157,7 +196,11 @@ class IndoorMap:
                 if (current, neighbor) in blocked_edges:
                     continue
                 detail = self.edge_details.get((current, neighbor), {})
+                if detail.get("disabled", False):
+                    continue
                 if accessible_only and not detail.get("accessible", True):
+                    continue
+                if avoid_stairs and detail.get("connection_type", "") == "stairs":
                     continue
                 new_cost = cost + distance
                 if new_cost < costs.get(neighbor, float("inf")):
@@ -186,11 +229,21 @@ class IndoorMap:
         k: int = 3,
         algorithm: str = "dijkstra",
         accessible_only: bool = False,
+        avoid_stairs: bool = False,
+        avoid_edges: set[tuple[str, str]] | None = None,
     ) -> list[list[str]]:
         """Return up to k shortest loopless routes using Yen's algorithm."""
         if k <= 0:
             return []
-        first = self.find_route(source, destination, algorithm=algorithm, accessible_only=accessible_only)
+        base_avoid = set(avoid_edges or set())
+        first = self.find_route(
+            source,
+            destination,
+            algorithm=algorithm,
+            accessible_only=accessible_only,
+            avoid_stairs=avoid_stairs,
+            avoid_edges=base_avoid,
+        )
         if not first:
             return []
         if source == destination or k == 1:
@@ -206,7 +259,7 @@ class IndoorMap:
                 spur_node = prev_path[idx]
                 root_path = prev_path[: idx + 1]
 
-                removed_edges: set[tuple[str, str]] = set()
+                removed_edges: set[tuple[str, str]] = set(base_avoid)
                 for path in accepted:
                     if len(path) > idx and path[: idx + 1] == root_path:
                         removed_edges.add((path[idx], path[idx + 1]))
@@ -217,6 +270,7 @@ class IndoorMap:
                     destination,
                     algorithm=algorithm,
                     accessible_only=accessible_only,
+                    avoid_stairs=avoid_stairs,
                     avoid_edges=removed_edges,
                     avoid_nodes=removed_nodes,
                 )
@@ -294,7 +348,8 @@ class IndoorMap:
             return [f"You are already at {loc['name']} (Floor: {loc.get('floor', 'Ground')})."]
 
         start_loc = self.locations[route[0]]
-        steps = [f"Start at {start_loc['name']} (Floor: {start_loc.get('floor', 'Ground')})."]
+        unit_word = "m" if self.is_scale_calibrated else "units"
+        steps: list[str] = [f"Start at {start_loc['name']} (Floor: {start_loc.get('floor', 'Ground')})."]
 
         for idx, (u, v) in enumerate(zip(route, route[1:])):
             loc_u = self.locations[u]
@@ -318,11 +373,11 @@ class IndoorMap:
                 if floor_u != floor_v:
                     action += f" from Floor {floor_u} to Floor {floor_v}"
             elif conn_type == "door":
-                action = f"pass through the door"
+                action = "pass through the door"
             else:
                 action = f"follow the {conn_type}"
 
-            step = f"{turn_prefix.capitalize() if turn_prefix else ''}{action if turn_prefix else action.capitalize()} for {dist:.1f} units to {loc_v['name']}"
+            step = f"{turn_prefix.capitalize() if turn_prefix else ''}{action if turn_prefix else action.capitalize()} for {dist:.1f} {unit_word} to {loc_v['name']}"
             if floor_u != floor_v and conn_type not in {"stairs", "elevator", "escalator", "ramp"}:
                 step += f" (Floor {floor_v})"
             if notes:
@@ -339,6 +394,8 @@ class IndoorMap:
         destination: str,
         algorithm: str = "dijkstra",
         accessible_only: bool = False,
+        avoid_stairs: bool = False,
+        avoid_edges: set[tuple[str, str]] | None = None,
         max_alternatives: int = 3,
     ) -> dict[str, Any]:
         """Plan primary and alternative routes with status diagnostics and step-by-step directions."""
@@ -351,6 +408,7 @@ class IndoorMap:
                 "route": [],
                 "route_names": [],
                 "total_distance": 0.0,
+                "is_scale_calibrated": self.is_scale_calibrated,
                 "segments": [],
                 "directions": [],
                 "alternatives": [],
@@ -366,6 +424,7 @@ class IndoorMap:
                 "route": [source],
                 "route_names": [name],
                 "total_distance": 0.0,
+                "is_scale_calibrated": self.is_scale_calibrated,
                 "segments": [],
                 "directions": self.generate_directions([source]),
                 "alternatives": [],
@@ -377,12 +436,16 @@ class IndoorMap:
             k=max(1, max_alternatives),
             algorithm=algorithm,
             accessible_only=accessible_only,
+            avoid_stairs=avoid_stairs,
+            avoid_edges=avoid_edges,
         )
         if not routes:
-            # Check if a non-accessible route exists when accessible_only is True
-            if accessible_only and self.find_route(source, destination, algorithm=algorithm, accessible_only=False):
+            # Check if a non-accessible route exists when accessible_only / avoid_stairs / avoid_edges is active
+            if (accessible_only or avoid_stairs or avoid_edges) and self.find_route(
+                source, destination, algorithm=algorithm, accessible_only=False, avoid_stairs=False
+            ):
                 status = "blocked_by_accessibility"
-                message = "No step-free/accessible route exists between these locations (only non-accessible stairs/paths found)."
+                message = "No route matches the active accessibility / avoid-stairs / disabled-edge filters."
             else:
                 status = "disconnected"
                 message = (
@@ -397,6 +460,7 @@ class IndoorMap:
                 "route": [],
                 "route_names": [],
                 "total_distance": 0.0,
+                "is_scale_calibrated": self.is_scale_calibrated,
                 "segments": [],
                 "directions": [message],
                 "alternatives": [],
@@ -423,10 +487,62 @@ class IndoorMap:
             "route": primary,
             "route_names": self.get_route_names(primary),
             "total_distance": round(self.route_distance(primary), 2),
+            "is_scale_calibrated": self.is_scale_calibrated,
             "segments": self.describe_segments(primary),
             "directions": self.generate_directions(primary),
             "alternatives": alternatives_payload,
         }
+
+    def find_nearest_by_category(
+        self,
+        source: str,
+        keywords: tuple[str, ...],
+        algorithm: str = "A*",
+        accessible_only: bool = False,
+        avoid_stairs: bool = False,
+        avoid_edges: set[tuple[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Find the shortest-path reachable location matching any category/name keyword."""
+        if source not in self.locations:
+            return {"found": False, "destination_id": None, "message": "Invalid starting location."}
+        terms = [k.lower() for k in keywords if k]
+        candidates = [
+            lid
+            for lid, loc in self.locations.items()
+            if any(t in str(loc.get("category", "")).lower() or t in str(loc.get("name", "")).lower() for t in terms)
+        ]
+        if not candidates:
+            return {
+                "found": False,
+                "destination_id": None,
+                "message": f"No registered location matches ({', '.join(keywords)}).",
+            }
+
+        best_plan: dict[str, Any] | None = None
+        best_dest: str | None = None
+        for cid in candidates:
+            plan = self.plan_route(
+                source,
+                cid,
+                algorithm=algorithm,
+                accessible_only=accessible_only,
+                avoid_stairs=avoid_stairs,
+                avoid_edges=avoid_edges,
+                max_alternatives=1,
+            )
+            if not plan["found"]:
+                continue
+            if best_plan is None or plan["total_distance"] < best_plan["total_distance"]:
+                best_plan = plan
+                best_dest = cid
+
+        if best_plan is None or best_dest is None:
+            return {
+                "found": False,
+                "destination_id": None,
+                "message": f"No reachable location matching ({', '.join(keywords)}) under active filters.",
+            }
+        return {"found": True, "destination_id": best_dest, "plan": best_plan}
 
     def check_route_deviation(
         self,
@@ -435,12 +551,19 @@ class IndoorMap:
         destination_id: str | None = None,
         algorithm: str = "dijkstra",
         accessible_only: bool = False,
+        avoid_stairs: bool = False,
+        avoid_edges: set[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Evaluate user progress against a planned route and recalculate on deviation."""
         if not planned_route:
             if destination_id and current_location_id in self.locations and destination_id in self.locations:
                 replanned = self.plan_route(
-                    current_location_id, destination_id, algorithm=algorithm, accessible_only=accessible_only
+                    current_location_id,
+                    destination_id,
+                    algorithm=algorithm,
+                    accessible_only=accessible_only,
+                    avoid_stairs=avoid_stairs,
+                    avoid_edges=avoid_edges,
                 )
                 return {
                     "status": "rerouted" if replanned["found"] else "disconnected",
@@ -456,7 +579,14 @@ class IndoorMap:
                 "status": "arrived",
                 "deviated": False,
                 "message": f"Destination '{self.locations.get(target, {}).get('name', target)}' reached.",
-                "plan": self.plan_route(target, target, algorithm=algorithm, accessible_only=accessible_only),
+                "plan": self.plan_route(
+                    target,
+                    target,
+                    algorithm=algorithm,
+                    accessible_only=accessible_only,
+                    avoid_stairs=avoid_stairs,
+                    avoid_edges=avoid_edges,
+                ),
             }
 
         if current_location_id in planned_route:
@@ -474,6 +604,7 @@ class IndoorMap:
                     "route": remaining,
                     "route_names": self.get_route_names(remaining),
                     "total_distance": round(self.route_distance(remaining), 2),
+                    "is_scale_calibrated": self.is_scale_calibrated,
                     "segments": self.describe_segments(remaining),
                     "directions": self.generate_directions(remaining),
                     "alternatives": [],
@@ -481,7 +612,12 @@ class IndoorMap:
             }
 
         replanned = self.plan_route(
-            current_location_id, target, algorithm=algorithm, accessible_only=accessible_only
+            current_location_id,
+            target,
+            algorithm=algorithm,
+            accessible_only=accessible_only,
+            avoid_stairs=avoid_stairs,
+            avoid_edges=avoid_edges,
         )
         return {
             "status": "rerouted" if replanned["found"] else "disconnected",
@@ -548,6 +684,9 @@ class IndoorMap:
                     "bidirectional": bidir,
                     "accessible": detail["accessible"],
                     "notes": detail["notes"],
+                    "disabled": detail.get("disabled", False),
+                    "node_source": detail.get("node_source", "manual"),
+                    "confirmed": detail.get("confirmed", True),
                 }
             )
         return {
@@ -555,11 +694,10 @@ class IndoorMap:
                 "environment_id": self.environment_id,
                 "name": self.name,
                 "building_type": self.building_type,
+                "is_scale_calibrated": self.is_scale_calibrated,
+                "scale_factor": self.scale_factor,
             },
-            "locations": [
-                {"location_id": loc_id, **meta}
-                for loc_id, meta in self.locations.items()
-            ],
+            "locations": [{"location_id": loc_id, **meta} for loc_id, meta in self.locations.items()],
             "connections": edges,
         }
 
@@ -570,6 +708,8 @@ class IndoorMap:
             name=str(env.get("name") or "Indoor Map"),
             building_type=str(env.get("building_type") or "Other Indoor Building"),
             environment_id=str(env.get("environment_id") or ""),
+            is_scale_calibrated=bool(env.get("is_scale_calibrated", False)),
+            scale_factor=float(env.get("scale_factor", 1.0)),
         )
         for item in data.get("locations", []):
             indoor_map.add_location(
@@ -581,7 +721,12 @@ class IndoorMap:
                 description=str(item.get("description") or ""),
                 x=item.get("x"),
                 y=item.get("y"),
+                z=item.get("z"),
                 reference_images=item.get("reference_images"),
+                node_source=str(item.get("node_source") or "manual"),
+                confirmed=bool(item.get("confirmed", True)),
+                map_id=str(item.get("map_id") or ""),
+                qr_code=str(item.get("qr_code") or ""),
             )
         for edge in data.get("connections", []):
             indoor_map.connect(
@@ -592,5 +737,8 @@ class IndoorMap:
                 bidirectional=bool(edge.get("bidirectional", True)),
                 accessible=bool(edge.get("accessible", True)),
                 notes=str(edge.get("notes") or ""),
+                disabled=bool(edge.get("disabled", False)),
+                node_source=str(edge.get("node_source") or "manual"),
+                confirmed=bool(edge.get("confirmed", True)),
             )
         return indoor_map

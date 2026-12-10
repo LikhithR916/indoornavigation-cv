@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.git/
+data/
+models/*.pt
+models/*.onnx
+models/easyocr/
+*.mp4
+*.mov
+*.avi
+.mypy_cache/
+.ruff_cache/
+.mplconfig/

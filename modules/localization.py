@@ -1,4 +1,5 @@
 """Modular image-based indoor localization pipeline using ORB feature matching."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -86,7 +87,9 @@ def assess_image_quality(
 
     warnings: list[str] = []
     if blur_score < cfg.min_blur_variance:
-        warnings.append(f"Low sharpness / blurry image (Laplacian variance {blur_score:.1f} < {cfg.min_blur_variance:.0f}).")
+        warnings.append(
+            f"Low sharpness / blurry image (Laplacian variance {blur_score:.1f} < {cfg.min_blur_variance:.0f})."
+        )
     if brightness < cfg.min_brightness:
         warnings.append(f"Poor lighting / very dark image (brightness {brightness:.1f} < {cfg.min_brightness:.0f}).")
     elif brightness > cfg.max_brightness:
@@ -136,7 +139,7 @@ class ORBVisualLocalizer(BaseVisualLocalizer):
 
     def __init__(self, config: LocalizationConfig | None = None) -> None:
         self.config = config or LocalizationConfig()
-        self._orb = cv2.ORB_create(
+        self._orb = cv2.ORB_create(  # type: ignore[attr-defined]
             nfeatures=int(self.config.max_features),
             scaleFactor=1.2,
             nlevels=8,
@@ -156,7 +159,12 @@ class ORBVisualLocalizer(BaseVisualLocalizer):
 
     def extract_features(self, image_rgb: np.ndarray) -> FeatureBundle:
         quality = assess_image_quality(image_rgb, self.config)
-        if image_rgb is None or not isinstance(image_rgb, np.ndarray) or image_rgb.ndim < 2 or min(image_rgb.shape[:2]) < 16:
+        if (
+            image_rgb is None
+            or not isinstance(image_rgb, np.ndarray)
+            or image_rgb.ndim < 2
+            or min(image_rgb.shape[:2]) < 16
+        ):
             return FeatureBundle(
                 keypoints_xy=np.empty((0, 2), dtype=np.float32),
                 descriptors=None,
@@ -196,12 +204,7 @@ class ORBVisualLocalizer(BaseVisualLocalizer):
     ) -> dict[str, Any]:
         """Score a single reference image against the query feature bundle."""
         q_desc = query_bundle.descriptors
-        if (
-            q_desc is None
-            or ref_descriptors is None
-            or len(q_desc) < 2
-            or len(ref_descriptors) < 2
-        ):
+        if q_desc is None or ref_descriptors is None or len(q_desc) < 2 or len(ref_descriptors) < 2:
             return {
                 "good_matches": 0,
                 "inliers": 0,
@@ -243,8 +246,10 @@ class ORBVisualLocalizer(BaseVisualLocalizer):
             and len(ref_keypoints_xy) >= len(ref_descriptors)
             and len(query_bundle.keypoints_xy) >= len(q_desc)
         ):
-            src_pts = np.float32([query_bundle.keypoints_xy[m.queryIdx] for m in good]).reshape(-1, 1, 2)
-            dst_pts = np.float32([ref_keypoints_xy[m.trainIdx] for m in good]).reshape(-1, 1, 2)
+            src_pts = np.array([query_bundle.keypoints_xy[m.queryIdx] for m in good], dtype=np.float32).reshape(
+                -1, 1, 2
+            )
+            dst_pts = np.array([ref_keypoints_xy[m.trainIdx] for m in good], dtype=np.float32).reshape(-1, 1, 2)
             homography, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 5.0)
             if homography is not None and mask is not None:
                 inliers = int(mask.ravel().sum())
@@ -260,10 +265,7 @@ class ORBVisualLocalizer(BaseVisualLocalizer):
 
         confidence = float(
             np.clip(
-                0.40 * match_count_score
-                + 0.25 * ratio_score
-                + 0.20 * descriptor_sim
-                + 0.15 * inlier_score,
+                0.40 * match_count_score + 0.25 * ratio_score + 0.20 * descriptor_sim + 0.15 * inlier_score,
                 0.0,
                 1.0,
             )
@@ -499,7 +501,9 @@ class ORBVisualLocalizer(BaseVisualLocalizer):
         }
 
 
-def build_reference_records(storage, environment_id: str, localizer: BaseVisualLocalizer | None = None) -> list[dict[str, Any]]:
+def build_reference_records(
+    storage, environment_id: str, localizer: BaseVisualLocalizer | None = None
+) -> list[dict[str, Any]]:
     """Load all reference images and cached/recomputed ORB descriptors for an environment."""
     loc_by_id = {loc["location_id"]: loc for loc in storage.list_locations(environment_id)}
     images = storage.list_reference_images(environment_id=environment_id)
