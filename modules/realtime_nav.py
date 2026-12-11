@@ -152,6 +152,76 @@ def _draw_floor_ar_arrows(canvas: np.ndarray, state: dict[str, Any]) -> np.ndarr
     return blended
 
 
+def _draw_destination_pin(
+    canvas: np.ndarray,
+    state: dict[str, Any],
+    indoor_map: IndoorMap | None,
+) -> np.ndarray:
+    """Overlay an AR red 3D destination pin + room pill steered by heading error."""
+    h, w = canvas.shape[:2]
+    if h < 140 or w < 180:
+        return canvas
+
+    plan = state.get("plan") or {}
+    route = plan.get("route") or []
+    route_status = str(state.get("route_status") or "idle")
+    has_active_route = bool(plan.get("found")) or route_status in {"planned", "on_route", "rerouted", "arrived"}
+    if not has_active_route:
+        return canvas
+
+    dest_name = str(state.get("destination_name") or "")
+    if not dest_name and indoor_map is not None and route:
+        dest_obj = indoor_map.locations.get(route[-1], {})
+        dest_name = str(dest_obj.get("name") or route[-1])
+    if not dest_name:
+        return canvas
+
+    steer_deg = _infer_turn_angle_deg(state)
+    shift_x = -math.sin(math.radians(np.clip(steer_deg, -75.0, 75.0))) * (w * 0.28)
+    rem = state.get("remaining_distance")
+    near_factor = 1.25 if route_status == "arrived" or (rem is not None and float(rem) < 4.0) else 1.0
+    cx = int(np.clip(w * 0.50 + shift_x, w * 0.18, w * 0.82))
+    tip_y = int(h * 0.50)
+    r = max(12, int(round(min(w, h) * 0.042 * near_factor)))
+    head_y = tip_y - int(round(r * 2.1))
+
+    overlay = canvas.copy()
+    tri = np.array(
+        [
+            [cx, tip_y],
+            [cx - int(round(r * 0.92)), head_y + int(round(r * 0.35))],
+            [cx + int(round(r * 0.92)), head_y + int(round(r * 0.35))],
+        ],
+        dtype=np.int32,
+    )
+    cv2.fillPoly(overlay, [tri], (220, 38, 38))
+    cv2.circle(overlay, (cx, head_y), r, (220, 38, 38), -1, cv2.LINE_AA)
+    blended = cv2.addWeighted(overlay, 0.86, canvas, 0.14, 0.0)
+    cv2.circle(blended, (cx, head_y), r, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.circle(blended, (cx, head_y), max(4, int(round(r * 0.38))), (255, 255, 255), -1, cv2.LINE_AA)
+
+    label = dest_name[:22]
+    font_scale = 0.48
+    (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
+    bx0 = max(6, cx - tw // 2 - 8)
+    bx1 = min(w - 6, cx + tw // 2 + 8)
+    by0 = max(6, head_y - r - th - 12)
+    by1 = max(by0 + th + 8, head_y - r - 4)
+    cv2.rectangle(blended, (bx0, by0), (bx1, by1), (15, 41, 74), -1)
+    cv2.rectangle(blended, (bx0, by0), (bx1, by1), (96, 165, 250), 1)
+    cv2.putText(
+        blended,
+        label,
+        (bx0 + 8, by1 - 5),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        font_scale,
+        (255, 255, 255),
+        1,
+        cv2.LINE_AA,
+    )
+    return blended
+
+
 def _draw_corner_minimap(
     canvas: np.ndarray,
     indoor_map: IndoorMap | None,
@@ -242,9 +312,10 @@ def draw_realtime_nav_hud(
     doors: list[DoorDetection] | None = None,
     indoor_map: IndoorMap | None = None,
 ) -> np.ndarray:
-    """Overlay AR floor direction arrows, corner minimap, live status, and safety pill."""
+    """Overlay AR floor direction arrows, 3D destination pin, corner minimap, live status, and safety pill."""
     canvas = draw_door_detections(image_rgb, doors or []) if doors else image_rgb.copy()
     canvas = _draw_floor_ar_arrows(canvas, state)
+    canvas = _draw_destination_pin(canvas, state, indoor_map)
     canvas = _draw_corner_minimap(canvas, indoor_map, state)
     h, w = canvas.shape[:2]
     bar_h = max(78, min(96, int(0.22 * h)))
@@ -265,9 +336,28 @@ def draw_realtime_nav_hud(
 
     dist_lbl = str(state.get("remaining_label") or "")
     eta_lbl = str(state.get("eta_text") or "")
+    dest_title = str(state.get("destination_name") or "")
     if dist_lbl:
         meta = f"{dist_lbl} | ETA: {eta_lbl}" if eta_lbl and eta_lbl != "n/a (uncalibrated)" else dist_lbl
         cv2.putText(canvas, meta[:48], (12, bar_h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (56, 189, 248), 1, cv2.LINE_AA)
+    elif dest_title:
+        cv2.putText(
+            canvas,
+            f"DEST: {dest_title}"[:48],
+            (12, bar_h - 10),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.44,
+            (56, 189, 248),
+            1,
+            cv2.LINE_AA,
+        )
+
+    if state.get("qr_payload") or (localized and conf >= 0.65):
+        badge_txt = "SCAN SUCCESSFUL" if state.get("qr_payload") else "POSITION LOCKED"
+        cv2.rectangle(canvas, (12, bar_h + 6), (176, bar_h + 28), (16, 185, 129), -1)
+        cv2.putText(
+            canvas, badge_txt, (20, bar_h + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (255, 255, 255), 1, cv2.LINE_AA
+        )
 
     safety = state.get("safety") or {}
     sev = safety.get("severity", "clear")
@@ -340,6 +430,7 @@ class RealtimeNavigationController:
         self._frame_counter = 0
         self._active_plan: dict[str, Any] | None = None
         self._last_doors: list[DoorDetection] = []
+        dest_obj = self.indoor_map.locations.get(destination_id, {})
         self._state: dict[str, Any] = {
             "frames_processed": 0,
             "localized": False,
@@ -347,6 +438,8 @@ class RealtimeNavigationController:
             "reason": "",
             "location_id": None,
             "location_name": None,
+            "destination_id": destination_id,
+            "destination_name": str(dest_obj.get("name") or destination_id),
             "confidence": 0.0,
             "inliers": 0,
             "good_matches": 0,
@@ -394,11 +487,90 @@ class RealtimeNavigationController:
             self.walking_speed_mps = walking_speed_mps
             self.profile = profile
             self.uk_shoe_size = uk_shoe_size
+            dest_obj = self.indoor_map.locations.get(destination_id, {})
+            self._state["destination_id"] = destination_id
+            self._state["destination_name"] = str(dest_obj.get("name") or destination_id)
             if changed:
                 self._active_plan = None
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
+            return dict(self._state)
+
+    def clear_navigation(self) -> dict[str, Any]:
+        """Reset active route plan and anchor state while keeping camera live."""
+        with self._lock:
+            self._active_plan = None
+            self.dead_reckoning.reset()
+            self._state.update(
+                {
+                    "plan": None,
+                    "deviation": None,
+                    "remaining_distance": None,
+                    "remaining_label": "",
+                    "eta_text": "",
+                    "steps_text": "",
+                    "next_instruction": "",
+                    "heading_error_deg": None,
+                    "route_status": "idle",
+                    "audio_event": "idle",
+                }
+            )
+            return dict(self._state)
+
+    def set_anchor_plan(self, source_id: str, heading_deg: float = 0.0) -> dict[str, Any]:
+        """Anchor starting location manually/via QR so AR arrows + destination pin show immediately."""
+        with self._lock:
+            loc = self.indoor_map.locations.get(source_id)
+            if loc is None:
+                return dict(self._state)
+            user_xy = (
+                (float(loc["x"]), float(loc["y"])) if loc.get("x") is not None and loc.get("y") is not None else None
+            )
+            if user_xy is not None:
+                self.dead_reckoning.set_visual_anchor(user_xy, float(heading_deg))
+            plan = self.indoor_map.plan_route(
+                source_id,
+                self.destination_id,
+                algorithm=self.algorithm,
+                accessible_only=self.accessible_only,
+                avoid_stairs=self.avoid_stairs,
+                avoid_edges=self.avoid_edges,
+            )
+            if plan["found"]:
+                plan["directions"] = build_turn_instructions(self.indoor_map, plan["route"])
+            self._active_plan = plan
+            rem_dist = float(plan["total_distance"]) if plan.get("found") else None
+            rem_label = format_distance(rem_dist, self.indoor_map.is_scale_calibrated) if rem_dist is not None else ""
+            dirs = plan.get("directions") or []
+            next_instr = dirs[1] if len(dirs) > 1 else (dirs[0] if dirs else "")
+            head_err = (
+                compute_heading_error_deg(self.indoor_map, plan["route"], user_xy, heading_deg)
+                if plan.get("found")
+                else None
+            )
+            dest_obj = self.indoor_map.locations.get(self.destination_id, {})
+            self._state.update(
+                {
+                    "localized": True,
+                    "status": f"Anchored at {loc['name']}",
+                    "location_id": source_id,
+                    "location_name": loc["name"],
+                    "destination_id": self.destination_id,
+                    "destination_name": str(dest_obj.get("name") or self.destination_id),
+                    "confidence": 1.0,
+                    "user_pos_xy": user_xy,
+                    "heading_deg": float(heading_deg),
+                    "plan": plan,
+                    "deviation": None,
+                    "remaining_distance": rem_dist,
+                    "remaining_label": rem_label,
+                    "next_instruction": next_instr,
+                    "heading_error_deg": head_err,
+                    "route_status": "planned" if plan.get("found") else "blocked",
+                    "audio_event": "localized" if plan.get("found") else "idle",
+                }
+            )
             return dict(self._state)
 
     def _localize_unlocked(self, frame_rgb: np.ndarray) -> dict[str, Any]:
@@ -606,8 +778,13 @@ class RealtimeNavigationController:
                 "localized": bool(loc_res["localized"]),
                 "status": str(loc_res["status"]),
                 "reason": str(loc_res.get("reason") or ""),
-                "location_id": loc_res.get("location_id"),
-                "location_name": loc_res.get("location_name"),
+                "location_id": loc_res.get("location_id") or (prev_loc if self._active_plan else None),
+                "location_name": loc_res.get("location_name")
+                or (self._state.get("location_name") if self._active_plan else None),
+                "destination_id": self.destination_id,
+                "destination_name": str(
+                    self.indoor_map.locations.get(self.destination_id, {}).get("name") or self.destination_id
+                ),
                 "confidence": float(loc_res.get("confidence", 0.0)),
                 "inliers": int(loc_res.get("inliers", 0)),
                 "good_matches": int(loc_res.get("good_matches", 0)),

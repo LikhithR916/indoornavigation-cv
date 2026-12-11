@@ -6,9 +6,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
+
 from modules.auth import PermissionDeniedError
 from modules.guidance import format_simple_cue
 from modules.indoor_map import IndoorMap
+from modules.realtime_nav import RealtimeNavigationController
 from modules.storage import StorageManager
 from modules.vis_2d import render_2d_map_html
 
@@ -117,6 +120,29 @@ class UiUpgradeAndPublishingTests(unittest.TestCase):
         html = render_2d_map_html(imap, primary_route=plan["route"])
         self.assertIn("#ffffff", html)
         self.assertIn("#1d4ed8", html)
+
+    def test_realtime_anchor_plan_clear_and_ar_pin_hud(self) -> None:
+        imap = IndoorMap(name="ARHall", is_scale_calibrated=True)
+        imap.add_location("lobby", "Lobby", x=0.0, y=0.0)
+        imap.add_location("r128", "Room 128", x=8.0, y=0.0)
+        imap.connect("lobby", "r128", distance=8.0)
+
+        ctrl = RealtimeNavigationController(indoor_map=imap, destination_id="r128")
+        anch = ctrl.set_anchor_plan("lobby", heading_deg=0.0)
+        self.assertEqual(anch["route_status"], "planned")
+        self.assertEqual(anch["destination_name"], "Room 128")
+        self.assertIsNotNone(anch["plan"])
+
+        blank = np.zeros((320, 480, 3), dtype=np.uint8)
+        hud = ctrl.render_hud_frame(blank)
+        self.assertEqual(hud.shape, blank.shape)
+        # Red pin & cyan AR arrows should be painted onto the upper/lower HUD
+        self.assertGreater(int(hud[:, :, 0].max()), 180)
+        self.assertGreater(int(hud[:, :, 2].max()), 200)
+
+        cleared = ctrl.clear_navigation()
+        self.assertEqual(cleared["route_status"], "idle")
+        self.assertIsNone(cleared["plan"])
 
 
 if __name__ == "__main__":

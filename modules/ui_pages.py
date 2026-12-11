@@ -540,7 +540,20 @@ def render_indoor_navigation(
             old_reader = st.session_state.pop("persistent_webcam_reader", None)
             if old_reader is not None:
                 old_reader.release()
+            rt_existing = st.session_state.get("realtime_ctrl")
+            if rt_existing is not None:
+                rt_existing.clear_navigation()
             st.rerun()
+        if st.session_state.get("active_route_plan"):
+            if st.button("Clear Navigation", key="nav_ctrl_clear", width="stretch"):
+                st.session_state["nav_session_state"] = "idle"
+                st.session_state.pop("active_route_plan", None)
+                st.session_state.pop("deviation_report", None)
+                st.session_state.pop("current_location_id", None)
+                rt_existing = st.session_state.get("realtime_ctrl")
+                if rt_existing is not None:
+                    rt_existing.clear_navigation()
+                st.rerun()
 
         all_conns = storage.list_connections(env_id)
         conn_labels = {
@@ -656,6 +669,35 @@ def render_indoor_navigation(
                                 "In an embedded preview pane or HTTP phone link, open Chrome/Edge at `localhost:8501` "
                                 "(or HTTPS mobile launcher) or switch below."
                             )
+                            components.html(
+                                """
+                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#EFF6FF;
+                                            border:1px solid #BFDBFE;border-radius:10px;padding:8px 10px;font-family:Segoe UI,sans-serif;">
+                                  <button onclick="(async ()=>{
+                                      const s=document.getElementById('cam_perm_msg');
+                                      if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+                                          s.style.color='#B91C1C';
+                                          s.textContent='Blocked: open http://localhost:8501 in Chrome/Edge or use HTTPS (start_mobile_https.py).';
+                                          return;
+                                      }
+                                      try{
+                                          const strm=await navigator.mediaDevices.getUserMedia({video:true});
+                                          strm.getTracks().forEach(t=>t.stop());
+                                          s.style.color='#15803D';
+                                          s.textContent='Camera permission GRANTED — click START / reload above.';
+                                      }catch(e){
+                                          s.style.color='#B91C1C';
+                                          s.textContent='Camera error ('+(e.name||'Error')+'): '+(e.message||'Allow camera in browser/OS Settings.');
+                                      }
+                                  })()" style="background:#1D4ED8;color:#fff;border:none;border-radius:8px;padding:6px 10px;
+                                               font-size:12px;font-weight:600;cursor:pointer;">
+                                    Test / Request Camera Permission
+                                  </button>
+                                  <span id="cam_perm_msg" style="font-size:12px;color:#0F294A;">Click to trigger browser camera prompt.</span>
+                                </div>
+                                """,
+                                height=66,
+                            )
 
                             def _switch_to_opencv_cam() -> None:
                                 st.session_state["nav_rt_cam_backend"] = "Local OpenCV Webcam Polling"
@@ -672,6 +714,28 @@ def render_indoor_navigation(
                     st.number_input("Webcam index", min_value=0, max_value=5, value=0, step=1, key="nav_rt_cam_idx")
                     st.toggle("Enable live webcam polling", value=True, key="nav_rt_webcam_poll")
                     st.caption("Live laptop camera feed updates automatically in the right-hand navigation HUD.")
+
+                # Optional quick start-room anchor so AR floor chevrons + 3D pin appear immediately
+                anc_col1, anc_col2 = st.columns([1.6, 1.0])
+                anchor_choice = anc_col1.selectbox(
+                    "Anchor start room (for instant AR chevrons & pin)",
+                    [""] + loc_ids,
+                    index=0,
+                    format_func=lambda lid: "Auto (Visual / QR / SLAM)" if not lid else loc_labels[lid],
+                    key="nav_rt_anchor_src",
+                )
+                if anc_col2.button("Show AR Route", key="nav_rt_anchor_btn", width="stretch"):
+                    target_anchor = anchor_choice or st.session_state.get("current_location_id") or loc_ids[0]
+                    anch_state = rt_ctrl.set_anchor_plan(target_anchor)
+                    st.session_state["nav_session_state"] = "active"
+                    st.session_state["current_location_id"] = target_anchor
+                    st.session_state["user_pos_xy"] = anch_state.get("user_pos_xy")
+                    st.session_state["user_heading_deg"] = anch_state.get("heading_deg") or 0.0
+                    if anch_state.get("plan"):
+                        st.session_state["active_route_plan"] = anch_state["plan"]
+                        st.session_state["active_route_env_id"] = env_id
+                    st.session_state["deviation_report"] = None
+                    st.rerun()
 
                 stride_est = (
                     estimate_walking_metrics(
