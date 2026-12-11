@@ -27,10 +27,13 @@ def live_camera_ar_view(
     paused: bool = False,
     auto_capture: bool = True,
     capture_interval_ms: int = 2000,
+    waypoints: list[dict[str, Any]] | None = None,
+    user_pos: list[float] | tuple[float, float] | None = None,
+    user_heading: float = 0.0,
     minimap: dict[str, Any] | None = None,
     key: str = "live_camera_ar_hud",
 ) -> dict[str, Any] | None:
-    """Render live HTML5 getUserMedia camera feed with AR floor arrows, destination pin, and periodic frame snap."""
+    """Render live HTML5 getUserMedia camera feed with true multi-segment AR path, pin, and frame snap."""
     return _live_camera_ar_func(
         destination_name=destination_name,
         location_name=location_name,
@@ -47,6 +50,9 @@ def live_camera_ar_view(
         paused=bool(paused),
         auto_capture=bool(auto_capture),
         capture_interval_ms=int(capture_interval_ms),
+        waypoints=waypoints or [],
+        user_pos=list(user_pos) if user_pos is not None else None,
+        user_heading=float(user_heading),
         minimap=minimap,
         key=key,
         default=None,

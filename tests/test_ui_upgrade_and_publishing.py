@@ -16,7 +16,7 @@ from modules.camera import decode_base64_rgb
 from modules.components.live_camera_ar import live_camera_ar_view
 from modules.guidance import format_simple_cue
 from modules.indoor_map import IndoorMap
-from modules.realtime_nav import RealtimeNavigationController
+from modules.realtime_nav import RealtimeNavigationController, _project_ar_waypoints
 from modules.storage import StorageManager
 from modules.vis_2d import render_2d_map_html
 
@@ -182,6 +182,28 @@ class UiUpgradeAndPublishingTests(unittest.TestCase):
         )
         for token in ("bakeOccupancy", "drawNodeGlyph", "drawArrowHead", "modeMove", "modeConnect", "btnFit", "tPaths"):
             self.assertIn(token, editor_html)
+
+    def test_multi_turn_ar_route_projection(self) -> None:
+        # L-shaped route: (0,0) -> (5,0) -> (5,6) turning left in +Y
+        proj, dest = _project_ar_waypoints(
+            [(0.0, 0.0, "Start"), (5.0, 0.0, "Corner"), (5.0, 6.0, "Dest")],
+            user_xy=(0.0, 0.0),
+            heading_deg=0.0,
+            w=640,
+            h=480,
+        )
+        self.assertEqual(len(proj), 3)
+        self.assertIsNotNone(dest)
+        assert dest is not None
+        # Corner is dead center (x ~ 320); destination (5, +6) bends LEFT (< 320)
+        self.assertAlmostEqual(proj[1][0], 320.0, delta=1.0)
+        self.assertLess(proj[2][0], 200.0)
+        self.assertLess(dest[2], 0.0)
+
+        ar_html = (Path(__file__).resolve().parent.parent / "modules/components/live_camera_ar/index.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("projectMultiSegmentPath", ar_html)
 
 
 if __name__ == "__main__":

@@ -443,6 +443,10 @@ function draw() {{
     }};
     const ordered = [...D.nodes].sort((a, b) => prio(a) - prio(b));
     const placed = [];
+    for (const n of D.nodes) {{
+      const [nx, ny] = w2s(n.x, n.y);
+      placed.push([nx - 10 * sc, ny - 10 * sc, 20 * sc, 20 * sc]);
+    }}
     const fs = Math.round(10.5 * sc);
     ctx.font = `600 ${{fs}}px 'Segoe UI', system-ui, sans-serif`;
     const padX = 5 * sc, boxH = 16 * sc;

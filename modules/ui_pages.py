@@ -709,10 +709,42 @@ def render_indoor_navigation(
                         )
                     )
                     dest_label = loc_labels.get(dest_id, str(snap_now.get("destination_name") or ""))
+                    active_ar_plan = snap_now.get("plan") or (
+                        st.session_state.get("active_route_plan")
+                        if st.session_state.get("active_route_env_id") == env_id
+                        else None
+                    )
+                    ar_route_ids = (
+                        active_ar_plan.get("route", [])
+                        if isinstance(active_ar_plan, dict) and active_ar_plan.get("found")
+                        else []
+                    )
+                    ar_waypoints = [
+                        {
+                            "x": float(indoor_map.locations[lid]["x"]),
+                            "y": float(indoor_map.locations[lid]["y"]),
+                            "name": str(indoor_map.locations[lid].get("name") or lid),
+                        }
+                        for lid in ar_route_ids
+                        if lid in indoor_map.locations
+                        and indoor_map.locations[lid].get("x") is not None
+                        and indoor_map.locations[lid].get("y") is not None
+                    ]
+                    ar_upos = snap_now.get("user_pos_xy") or st.session_state.get("user_pos_xy")
+                    raw_ar_hdg = snap_now.get("heading_deg")
+                    ar_hdg = (
+                        float(raw_ar_hdg)
+                        if raw_ar_hdg is not None
+                        else float(st.session_state.get("user_heading_deg") or 0.0)
+                    )
                     ar_event = live_camera_ar_view(
                         destination_name=str(indoor_map.locations.get(dest_id, {}).get("name") or dest_label),
                         location_name=str(snap_now.get("location_name") or snap_now.get("status") or "Searching..."),
-                        route_status=str(snap_now.get("route_status") or "idle"),
+                        route_status=str(
+                            snap_now.get("route_status")
+                            if snap_now.get("route_status") not in {None, "idle"}
+                            else ("planned" if ar_waypoints else "idle")
+                        ),
                         next_instruction=str(
                             snap_now.get("next_instruction") or "Point camera at hallway or anchor start below"
                         ),
@@ -727,6 +759,9 @@ def render_indoor_navigation(
                         paused=(nav_state == "paused"),
                         auto_capture=bool(auto_cap),
                         capture_interval_ms=2000,
+                        waypoints=ar_waypoints,
+                        user_pos=ar_upos,
+                        user_heading=float(ar_hdg),
                         key=f"live_ar_cam_{env_id}",
                     )
                     if isinstance(ar_event, dict) and ar_event.get("image_b64"):

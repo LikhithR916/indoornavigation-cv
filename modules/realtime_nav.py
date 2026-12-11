@@ -48,8 +48,72 @@ def _infer_turn_angle_deg(state: dict[str, Any]) -> float:
     return 0.0
 
 
-def _draw_floor_ar_arrows(canvas: np.ndarray, state: dict[str, Any]) -> np.ndarray:
-    """Overlay perspective glowing blue AR floor chevrons or arrival beacon onto lower floor."""
+def _project_ar_waypoints(
+    waypoints_xy: list[tuple[float, float, str]],
+    user_xy: tuple[float, float],
+    heading_deg: float,
+    w: int,
+    h: int,
+    z_near: float = 0.25,
+) -> tuple[list[tuple[float, float, float, str]], tuple[float, float, float] | None]:
+    """Project 2D world waypoints onto the camera perspective floor plane."""
+    rad = math.radians(float(heading_deg))
+    cos_h, sin_h = math.cos(rad), math.sin(rad)
+    ux, uy = float(user_xy[0]), float(user_xy[1])
+    focal = w * 0.85
+    horizon_y = h * 0.44
+    eye_h = 1.45
+
+    cam_pts: list[tuple[float, float, str]] = []
+    for wx, wy, name in waypoints_xy:
+        dx = float(wx) - ux
+        dy = float(wy) - uy
+        fwd = dx * cos_h + dy * sin_h
+        right = dx * sin_h - dy * cos_h
+        cam_pts.append((right, fwd, name))
+
+    def _to_scr(right: float, fwd: float) -> tuple[float, float]:
+        z = max(z_near, fwd)
+        sx = w * 0.5 + focal * (right / z)
+        sy = min(h * 0.96, horizon_y + (h * 0.70) * (eye_h / z))
+        return sx, sy
+
+    projected: list[tuple[float, float, float, str]] = []
+    for i in range(len(cam_pts) - 1):
+        ra, fa, na = cam_pts[i]
+        rb, fb, nb = cam_pts[i + 1]
+        if fa < z_near and fb < z_near:
+            continue
+        if fa < z_near:
+            t = (z_near - fa) / max(fb - fa, 1e-6)
+            ra, fa = ra + t * (rb - ra), z_near
+        elif fb < z_near:
+            t = (z_near - fa) / max(fb - fa, 1e-6)
+            rb, fb, nb = ra + t * (rb - ra), z_near, ""
+        sxa, sya = _to_scr(ra, fa)
+        sxb, syb = _to_scr(rb, fb)
+        if not projected:
+            projected.append((sxa, sya, fa, na))
+        projected.append((sxb, syb, fb, nb))
+
+    dest_proj: tuple[float, float, float] | None = None
+    if cam_pts:
+        rd, fd, _ = cam_pts[-1]
+        bearing = math.degrees(math.atan2(rd, fd))  # +right, -left
+        if fd >= z_near:
+            dsx, _ = _to_scr(rd, fd)
+            dest_proj = (dsx, fd, bearing)
+        else:
+            dest_proj = (-9999.0, fd, bearing)
+    return projected, dest_proj
+
+
+def _draw_floor_ar_arrows(
+    canvas: np.ndarray,
+    state: dict[str, Any],
+    indoor_map: IndoorMap | None = None,
+) -> np.ndarray:
+    """Overlay perspective multi-segment glowing cyan AR floor path + chevrons."""
     h, w = canvas.shape[:2]
     if h < 120 or w < 160:
         return canvas
@@ -80,6 +144,57 @@ def _draw_floor_ar_arrows(canvas: np.ndarray, state: dict[str, Any]) -> np.ndarr
             cv2.LINE_AA,
         )
         return blended
+
+    route = plan.get("route") or []
+    user_xy = state.get("user_pos_xy")
+    if indoor_map is not None and user_xy is not None and len(route) >= 2:
+        pts_xy: list[tuple[float, float, str]] = []
+        for lid in route:
+            loc = indoor_map.locations.get(lid, {})
+            if loc.get("x") is not None and loc.get("y") is not None:
+                pts_xy.append((float(loc["x"]), float(loc["y"]), str(loc.get("name") or lid)))
+        if len(pts_xy) >= 2:
+            hdg = float(state.get("heading_deg") or 0.0)
+            proj, _ = _project_ar_waypoints(pts_xy, (float(user_xy[0]), float(user_xy[1])), hdg, w, h)
+            if len(proj) >= 2:
+                poly_pts = np.array([[int(round(p[0])), int(round(p[1]))] for p in proj], dtype=np.int32)
+                cv2.polylines(overlay, [poly_pts], False, (0, 150, 235), max(10, int(w * 0.028)), cv2.LINE_AA)
+                for p in proj[:-1]:
+                    if p[3]:
+                        cv2.circle(overlay, (int(round(p[0])), int(round(p[1]))), 6, (255, 255, 255), -1, cv2.LINE_AA)
+                for idx in range(len(proj) - 1):
+                    x1, y1, d1, _ = proj[idx]
+                    x2, y2, d2, _ = proj[idx + 1]
+                    seg_len = math.hypot(x2 - x1, y2 - y1)
+                    if seg_len < 16:
+                        continue
+                    ang = math.atan2(y2 - y1, x2 - x1)
+                    fwd = np.array([math.cos(ang), math.sin(ang)], dtype=np.float64)
+                    right = np.array([-fwd[1], fwd[0]], dtype=np.float64)
+                    for t in (0.32, 0.70):
+                        pt_x = x1 + t * (x2 - x1)
+                        pt_y = y1 + t * (y2 - y1)
+                        depth_scale = max(0.45, min(1.0, 2.2 / max(0.8, 0.5 * (d1 + d2))))
+                        half_w = max(11.0, w * 0.062 * depth_scale)
+                        len_f = max(10.0, h * 0.055 * depth_scale)
+                        thick = max(5.0, len_f * 0.48)
+                        c_pt = np.array([pt_x, pt_y], dtype=np.float64)
+                        poly = np.array(
+                            [
+                                c_pt + fwd * len_f,
+                                c_pt + right * half_w,
+                                c_pt - fwd * (thick * 0.35) + right * (half_w * 0.72),
+                                c_pt + fwd * (len_f - thick),
+                                c_pt - fwd * (thick * 0.35) - right * (half_w * 0.72),
+                                c_pt - right * half_w,
+                            ],
+                            dtype=np.int32,
+                        )
+                        cv2.fillPoly(overlay, [poly], (0, 200, 255))
+                        cv2.polylines(overlay, [poly], True, (224, 248, 255), 1, cv2.LINE_AA)
+                blended = cv2.addWeighted(overlay, 0.65, canvas, 0.35, 0.0)
+                cv2.polylines(blended, [poly_pts], False, (0, 216, 255), 2, cv2.LINE_AA)
+                return blended
 
     steer_deg = _infer_turn_angle_deg(state)
     # Positive steer_deg (+left) shifts far endpoint left (-X in screen pixels)
@@ -178,6 +293,22 @@ def _draw_destination_pin(
 
     steer_deg = _infer_turn_angle_deg(state)
     shift_x = -math.sin(math.radians(np.clip(steer_deg, -75.0, 75.0))) * (w * 0.28)
+    user_xy = state.get("user_pos_xy")
+    if indoor_map is not None and user_xy is not None and route:
+        dloc = indoor_map.locations.get(route[-1], {})
+        if dloc.get("x") is not None and dloc.get("y") is not None:
+            pts = [(float(dloc["x"]), float(dloc["y"]), dest_name)]
+            _, dproj = _project_ar_waypoints(
+                [(float(user_xy[0]), float(user_xy[1]), "Me"), pts[0]],
+                (float(user_xy[0]), float(user_xy[1])),
+                float(state.get("heading_deg") or 0.0),
+                w,
+                h,
+            )
+            if dproj is not None:
+                dsx, _, _ = dproj
+                if dsx > -w:
+                    shift_x = dsx - w * 0.5
     rem = state.get("remaining_distance")
     near_factor = 1.25 if route_status == "arrived" or (rem is not None and float(rem) < 4.0) else 1.0
     cx = int(np.clip(w * 0.50 + shift_x, w * 0.18, w * 0.82))
@@ -314,7 +445,7 @@ def draw_realtime_nav_hud(
 ) -> np.ndarray:
     """Overlay AR floor direction arrows, 3D destination pin, corner minimap, live status, and safety pill."""
     canvas = draw_door_detections(image_rgb, doors or []) if doors else image_rgb.copy()
-    canvas = _draw_floor_ar_arrows(canvas, state)
+    canvas = _draw_floor_ar_arrows(canvas, state, indoor_map=indoor_map)
     canvas = _draw_destination_pin(canvas, state, indoor_map)
     canvas = _draw_corner_minimap(canvas, indoor_map, state)
     h, w = canvas.shape[:2]
@@ -518,7 +649,7 @@ class RealtimeNavigationController:
             )
             return dict(self._state)
 
-    def set_anchor_plan(self, source_id: str, heading_deg: float = 0.0) -> dict[str, Any]:
+    def set_anchor_plan(self, source_id: str, heading_deg: float | None = None) -> dict[str, Any]:
         """Anchor starting location manually/via QR so AR arrows + destination pin show immediately."""
         with self._lock:
             loc = self.indoor_map.locations.get(source_id)
@@ -527,8 +658,6 @@ class RealtimeNavigationController:
             user_xy = (
                 (float(loc["x"]), float(loc["y"])) if loc.get("x") is not None and loc.get("y") is not None else None
             )
-            if user_xy is not None:
-                self.dead_reckoning.set_visual_anchor(user_xy, float(heading_deg))
             plan = self.indoor_map.plan_route(
                 source_id,
                 self.destination_id,
@@ -539,13 +668,26 @@ class RealtimeNavigationController:
             )
             if plan["found"]:
                 plan["directions"] = build_turn_instructions(self.indoor_map, plan["route"])
+            if heading_deg is None:
+                heading_val = 0.0
+                route_ids = plan.get("route") or []
+                if len(route_ids) >= 2 and user_xy is not None:
+                    nxt = self.indoor_map.locations.get(route_ids[1], {})
+                    if nxt.get("x") is not None and nxt.get("y") is not None:
+                        heading_val = float(
+                            math.degrees(math.atan2(float(nxt["y"]) - user_xy[1], float(nxt["x"]) - user_xy[0]))
+                        )
+            else:
+                heading_val = float(heading_deg)
+            if user_xy is not None:
+                self.dead_reckoning.set_visual_anchor(user_xy, heading_val)
             self._active_plan = plan
             rem_dist = float(plan["total_distance"]) if plan.get("found") else None
             rem_label = format_distance(rem_dist, self.indoor_map.is_scale_calibrated) if rem_dist is not None else ""
             dirs = plan.get("directions") or []
             next_instr = dirs[1] if len(dirs) > 1 else (dirs[0] if dirs else "")
             head_err = (
-                compute_heading_error_deg(self.indoor_map, plan["route"], user_xy, heading_deg)
+                compute_heading_error_deg(self.indoor_map, plan["route"], user_xy, heading_val)
                 if plan.get("found")
                 else None
             )
@@ -560,7 +702,7 @@ class RealtimeNavigationController:
                     "destination_name": str(dest_obj.get("name") or self.destination_id),
                     "confidence": 1.0,
                     "user_pos_xy": user_xy,
-                    "heading_deg": float(heading_deg),
+                    "heading_deg": heading_val,
                     "plan": plan,
                     "deviation": None,
                     "remaining_distance": rem_dist,
