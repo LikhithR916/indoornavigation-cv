@@ -163,6 +163,26 @@ class UiUpgradeAndPublishingTests(unittest.TestCase):
         self.assertIn("getUserMedia", text)
         self.assertIn("streamlit:setComponentValue", text)
 
+    def test_floor_plan_editor_and_2d_viewer_controls(self) -> None:
+        imap = IndoorMap(name="FloorPlan", is_scale_calibrated=True)
+        imap.add_location("ent", "Main Entrance", category="Entrance / Exit", x=0.0, y=0.0)
+        imap.add_location("junc", "Central Junction", category="Junction", x=5.0, y=0.0)
+        imap.add_location("st", "Stairwell A", category="Stairs", x=5.0, y=5.0)
+        imap.add_location("rm", "Room 105", category="Room", x=10.0, y=0.0)
+        imap.connect("ent", "junc", distance=5.0)
+        imap.connect("junc", "rm", distance=5.0)
+        imap.connect("junc", "st", distance=5.0, accessible=False, connection_type="stairs")
+        plan = imap.plan_route("ent", "rm", algorithm="A*")
+        html = render_2d_map_html(imap, primary_route=plan["route"], user_pos_xy=(2.5, 0.0), user_heading_deg=0.0)
+        for token in ("occCanvas", "drawNodeGlyph", "drawArrow", "zFit", "tGrid", "tLabels", "tLandmarks", "tPaths"):
+            self.assertIn(token, html)
+
+        editor_html = (Path(__file__).resolve().parent.parent / "modules/components/map_editor/index.html").read_text(
+            encoding="utf-8"
+        )
+        for token in ("bakeOccupancy", "drawNodeGlyph", "drawArrowHead", "modeMove", "modeConnect", "btnFit", "tPaths"):
+            self.assertIn(token, editor_html)
+
 
 if __name__ == "__main__":
     unittest.main()

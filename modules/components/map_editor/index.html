@@ -3,50 +3,222 @@
 <head>
 <meta charset="utf-8" />
 <style>
-  html, body { margin: 0; padding: 0; background: #ffffff; color: #0f294a; font-family: 'Segoe UI', system-ui, sans-serif; overflow: hidden; }
-  #bar { display: flex; gap: 8px; padding: 8px 12px; background: #eff6ff; border-bottom: 1px solid #bfdbfe; align-items: center; flex-wrap: wrap; }
-  .btn { background: #ffffff; color: #0f294a; border: 1px solid #bfdbfe; border-radius: 8px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer; }
-  .btn.active { border-color: #1d4ed8; color: #ffffff; background: #1d4ed8; }
-  #hint { font-size: 12px; color: #334155; margin-left: auto; }
-  canvas { display: block; width: 100%; height: 420px; cursor: crosshair; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #0f294a;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+  }
+  .shell {
+    position: relative;
+    border: 1px solid #bfdbfe;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #ffffff;
+  }
+  #bar {
+    display: flex;
+    gap: 5px;
+    padding: 7px 10px;
+    background: #eff6ff;
+    border-bottom: 1px solid #bfdbfe;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .grp {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    padding-right: 7px;
+    margin-right: 3px;
+    border-right: 1px solid #bfdbfe;
+  }
+  .grp:last-of-type { border-right: none; padding-right: 0; margin-right: 0; }
+  .btn {
+    background: #ffffff;
+    color: #0f294a;
+    border: 1px solid #bfdbfe;
+    border-radius: 7px;
+    padding: 4px 9px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    line-height: 1.25;
+  }
+  .btn:hover { background: #dbeafe; border-color: #3b82f6; color: #1d4ed8; }
+  .btn.active { background: #1d4ed8; color: #ffffff; border-color: #1d4ed8; }
+  .btn.tog { background: #f8fafc; color: #475569; }
+  .btn.tog.on { background: #dbeafe; color: #1d4ed8; border-color: #93c5fd; }
+  #hint {
+    font-size: 11px;
+    color: #334155;
+    margin-left: auto;
+    font-weight: 500;
+  }
+  .stage { position: relative; width: 100%; height: 445px; background: #ffffff; }
+  canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  canvas.connect-mode { cursor: crosshair; }
+  canvas.node-hover { cursor: pointer; }
+  #tip {
+    position: absolute;
+    display: none;
+    pointer-events: none;
+    background: rgba(15, 41, 74, 0.94);
+    color: #ffffff;
+    border: 1px solid #60a5fa;
+    border-radius: 8px;
+    padding: 6px 9px;
+    font-size: 11px;
+    line-height: 1.38;
+    box-shadow: 0 6px 18px rgba(15, 41, 74, 0.22);
+    z-index: 20;
+    white-space: nowrap;
+  }
+  .footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    background: #f8fafc;
+    border-top: 1px solid #dbeafe;
+    font-size: 11px;
+    color: #334155;
+    flex-wrap: wrap;
+  }
+  .legend { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
 </style>
 </head>
 <body>
-<div id="bar">
-  <button class="btn active" id="modeMove">Move / Drag Nodes</button>
-  <button class="btn" id="modeConnect">Connect 2 Nodes</button>
-  <button class="btn" id="btnReset">Reset Zoom</button>
-  <span id="hint">Drag any node to reposition; switch to Connect mode to link nodes.</span>
+<div class="shell">
+  <div id="bar">
+    <div class="grp">
+      <button class="btn active" id="modeMove" title="Drag nodes to reposition or click to inspect">Move / Select</button>
+      <button class="btn" id="modeConnect" title="Click two locations to connect them">Connect</button>
+    </div>
+    <div class="grp">
+      <button class="btn" id="btnZIn" title="Zoom In">+</button>
+      <button class="btn" id="btnZOut" title="Zoom Out">-</button>
+      <button class="btn" id="btnFit" title="Fit map cleanly to screen">Fit</button>
+      <button class="btn" id="btnReset" title="Reset view">Reset</button>
+    </div>
+    <div class="grp">
+      <button class="btn tog on" id="tGrid" title="Toggle floor grid">Grid</button>
+      <button class="btn tog on" id="tLabels" title="Toggle node labels">Labels</button>
+      <button class="btn tog on" id="tLandmarks" title="Toggle landmark nodes & icons">Landmarks</button>
+      <button class="btn tog on" id="tPaths" title="Toggle corridor walkways & routes">Paths</button>
+    </div>
+    <span id="hint">Drag node to move · Click to inspect</span>
+  </div>
+  <div class="stage">
+    <canvas id="c"></canvas>
+    <div id="tip"></div>
+  </div>
+  <div class="footer">
+    <span id="selInfo">Click any location to inspect details. Drag to pan · Scroll to zoom.</span>
+    <span class="legend">
+      <span><i class="dot" style="background:#16a34a"></i>Entrance/Start</span>
+      <span><i class="dot" style="background:#1d4ed8"></i>Room/Route</span>
+      <span><i class="dot" style="background:#dc2626"></i>Destination</span>
+      <span><i class="dot" style="background:#f59e0b"></i>Auto (Unconfirmed)</span>
+    </span>
+  </div>
 </div>
-<canvas id="c"></canvas>
+
 <script>
+const FRAME_H = 528;
 function postMsg(type, extra) {
   window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, extra || {}), "*");
 }
 
-let state = { nodes: [], edges: [], occupancy: null };
+let state = { nodes: [], edges: [], occupancy: null, route: [], unit: "rel. units" };
+let opts = { grid: true, labels: true, landmarks: true, paths: true };
 let mode = "move";
 let cam = { x: 0, y: 0, scale: 20 };
-let dragNode = null, panning = false, lastPt = [0, 0], connectFrom = null, seq = 0;
+let dragNode = null, dragStartPos = null, panning = false, lastPt = [0, 0];
+let connectFrom = null, hoverNode = null, selectedId = null, hoverWorldPt = null;
+let seq = 0;
+
+// Pre-baked offscreen occupancy bitmap (zero fillRect loops on zoom/pan!)
+let occCanvas = null, occSignature = "";
 
 const canvas = document.getElementById("c");
 const ctx = canvas.getContext("2d");
+const tip = document.getElementById("tip");
+const hint = document.getElementById("hint");
+const selInfo = document.getElementById("selInfo");
+const dpr = () => window.devicePixelRatio || 1;
+
+function bakeOccupancy() {
+  const o = state.occupancy;
+  if (!o || !o.data || !o.rows || !o.cols) { occCanvas = null; occSignature = ""; return; }
+  const sig = `${o.rows}x${o.cols}:${o.origin[0]}:${o.origin[1]}:${o.res}`;
+  if (occSignature === sig && occCanvas) return;
+  occSignature = sig;
+  const off = document.createElement("canvas");
+  off.width = o.cols;
+  off.height = o.rows;
+  const octx = off.getContext("2d");
+  const img = octx.createImageData(o.cols, o.rows);
+  const px = img.data;
+  for (let r = 0; r < o.rows; r++) {
+    // Flip Y cleanly onto image rows (top row = max y)
+    const dstR = o.rows - 1 - r;
+    for (let c = 0; c < o.cols; c++) {
+      const val = o.data[r * o.cols + c];
+      const idx = (dstR * o.cols + c) * 4;
+      if (val === 0) {
+        // Light blue indoor corridor / free space (#EFF6FF)
+        px[idx] = 239; px[idx + 1] = 246; px[idx + 2] = 255; px[idx + 3] = 245;
+      } else {
+        // Detect wall boundary adjacent to walkable free cell for crisp architectural walls
+        let adjFree = false;
+        if (r > 0 && o.data[(r - 1) * o.cols + c] === 0) adjFree = true;
+        else if (r + 1 < o.rows && o.data[(r + 1) * o.cols + c] === 0) adjFree = true;
+        else if (c > 0 && o.data[r * o.cols + (c - 1)] === 0) adjFree = true;
+        else if (c + 1 < o.cols && o.data[r * o.cols + (c + 1)] === 0) adjFree = true;
+        if (adjFree) {
+          // Wall stroke (#64748B)
+          px[idx] = 100; px[idx + 1] = 116; px[idx + 2] = 139; px[idx + 3] = 235;
+        } else {
+          // Subtle structural fill (#CBD5E1)
+          px[idx] = 203; px[idx + 1] = 213; px[idx + 2] = 225; px[idx + 3] = 95;
+        }
+      }
+    }
+  }
+  octx.putImageData(img, 0, 0);
+  occCanvas = off;
+}
 
 function resize() {
-  const w = canvas.parentElement.clientWidth || 720;
-  canvas.width = w * window.devicePixelRatio;
-  canvas.height = 420 * window.devicePixelRatio;
+  const stage = canvas.parentElement;
+  const w = Math.max(300, stage.clientWidth || 720);
+  const h = Math.max(260, stage.clientHeight || 445);
+  canvas.width = Math.round(w * dpr());
+  canvas.height = Math.round(h * dpr());
   draw();
 }
 
 function fitCamera() {
   let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
   for (const n of state.nodes) { minX = Math.min(minX, n.x); maxX = Math.max(maxX, n.x); minY = Math.min(minY, n.y); maxY = Math.max(maxY, n.y); }
+  if (state.occupancy) {
+    const o = state.occupancy;
+    minX = Math.min(minX, o.origin[0]); maxX = Math.max(maxX, o.origin[0] + o.cols * o.res);
+    minY = Math.min(minY, o.origin[1]); maxY = Math.max(maxY, o.origin[1] + o.rows * o.res);
+  }
   if (minX > maxX) { minX = -5; maxX = 5; minY = -5; maxY = 5; }
   cam.x = (minX + maxX) * 0.5;
   cam.y = (minY + maxY) * 0.5;
-  const span = Math.max(maxX - minX, maxY - minY, 4.0);
-  cam.scale = (Math.min(canvas.width, canvas.height) * 0.72) / span;
+  const dx = Math.max(maxX - minX, 3.0);
+  const dy = Math.max(maxY - minY, 3.0);
+  const sx = (canvas.width * 0.78) / dx;
+  const sy = (canvas.height * 0.76) / dy;
+  cam.scale = Math.max(4.0, Math.min(sx, sy));
   draw();
 }
 
@@ -57,63 +229,429 @@ function s2w(sx, sy) {
   return [cam.x + (sx - canvas.width * 0.5) / cam.scale, cam.y - (sy - canvas.height * 0.5) / cam.scale];
 }
 
+function nodeKind(n) {
+  const cat = String(n.category || "").toLowerCase();
+  const nm = String(n.name || "").toLowerCase();
+  if (cat.includes("entrance") || cat.includes("exit") || nm.includes("entrance")) return "entrance";
+  if (cat.includes("elevator") || nm.includes("elevator") || nm.includes("lift")) return "elevator";
+  if (cat.includes("stairs") || cat.includes("escalator") || nm.includes("stair")) return "stairs";
+  if (cat.includes("junction") || nm.includes("junction")) return "junction";
+  if (cat.includes("door") || nm.startsWith("door")) return "door";
+  if (cat.includes("corridor") || cat.includes("lobby") || nm.includes("waypoint") || nm.includes("corridor")) return "corridor";
+  return "room";
+}
+
 function hitNode(sx, sy) {
-  const rad = 12 * window.devicePixelRatio;
-  for (const n of state.nodes) {
+  if (!opts.landmarks) return null;
+  const rad = 16 * dpr();
+  for (let i = state.nodes.length - 1; i >= 0; i--) {
+    const n = state.nodes[i];
     const [nx, ny] = w2s(n.x, n.y);
     if (Math.hypot(sx - nx, sy - ny) <= rad) return n;
   }
   return null;
 }
 
-function draw() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+function drawArrowHead(x1, y1, x2, y2, color, sz) {
+  const ang = Math.atan2(y2 - y1, x2 - x1);
+  const mx = (x1 + x2) * 0.5, my = (y1 + y2) * 0.5;
+  ctx.save();
+  ctx.translate(mx, my);
+  ctx.rotate(ang);
+  ctx.beginPath();
+  ctx.moveTo(sz, 0);
+  ctx.lineTo(-sz * 0.75, -sz * 0.65);
+  ctx.lineTo(-sz * 0.35, 0);
+  ctx.lineTo(-sz * 0.75, sz * 0.65);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+}
 
-  if (state.occupancy) {
+function drawNodeGlyph(n, sx, sy, isStart, isDest, isSelected, isHover, isConnectSrc, inRoute) {
+  const sc = dpr();
+  const kind = nodeKind(n);
+  const baseR = (kind === "corridor" ? 7 : 10) * sc;
+
+  ctx.save();
+  // Active selection / hover / route highlight halo
+  if (isSelected || isConnectSrc || isHover) {
+    ctx.beginPath();
+    ctx.arc(sx, sy, baseR + 6 * sc, 0, Math.PI * 2);
+    ctx.fillStyle = isConnectSrc ? "rgba(37,99,235,0.22)" : "rgba(29,78,216,0.16)";
+    ctx.fill();
+    ctx.lineWidth = 2 * sc;
+    ctx.strokeStyle = "#1d4ed8";
+    ctx.stroke();
+  } else if (isStart) {
+    ctx.beginPath();
+    ctx.arc(sx, sy, baseR + 5 * sc, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(22,163,74,0.18)";
+    ctx.fill();
+  }
+
+  const strokeCol = !n.confirmed ? "#f59e0b" : (inRoute ? "#1d4ed8" : "#1e3a8a");
+
+  if (isDest) {
+    // Destination red teardrop pin
+    const pr = 11 * sc;
+    const tipY = sy;
+    const headY = sy - pr * 1.45;
+    ctx.beginPath();
+    ctx.moveTo(sx, tipY);
+    ctx.lineTo(sx - pr * 0.78, headY + pr * 0.25);
+    ctx.lineTo(sx + pr * 0.78, headY + pr * 0.25);
+    ctx.closePath();
+    ctx.fillStyle = "#dc2626";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sx, headY, pr * 0.85, 0, Math.PI * 2);
+    ctx.fillStyle = "#dc2626";
+    ctx.fill();
+    ctx.lineWidth = 2 * sc;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sx, headY, pr * 0.32, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  if (kind === "room") {
+    const rw = 20 * sc, rh = 16 * sc;
+    ctx.beginPath();
+    ctx.roundRect(sx - rw * 0.5, sy - rh * 0.5, rw, rh, 4 * sc);
+    ctx.fillStyle = isStart ? "#dcfce7" : (inRoute ? "#dbeafe" : "#ffffff");
+    ctx.fill();
+    ctx.lineWidth = 2 * sc;
+    ctx.strokeStyle = isStart ? "#16a34a" : strokeCol;
+    ctx.stroke();
+    // Doorway notch
+    ctx.fillStyle = isStart ? "#16a34a" : "#1d4ed8";
+    ctx.fillRect(sx - 3 * sc, sy + rh * 0.5 - 2 * sc, 6 * sc, 3 * sc);
+    // Inner center dot
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2.6 * sc, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === "entrance") {
+    ctx.beginPath();
+    ctx.roundRect(sx - 10 * sc, sy - 10 * sc, 20 * sc, 20 * sc, 6 * sc);
+    ctx.fillStyle = "#16a34a";
+    ctx.fill();
+    ctx.lineWidth = 2 * sc;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+    // Entry chevron
+    ctx.beginPath();
+    ctx.moveTo(sx - 3 * sc, sy - 4 * sc);
+    ctx.lineTo(sx + 4 * sc, sy);
+    ctx.lineTo(sx - 3 * sc, sy + 4 * sc);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2 * sc;
+    ctx.stroke();
+  } else if (kind === "door") {
+    // Hinged door frame + 90 deg swing arc
+    ctx.beginPath();
+    ctx.arc(sx, sy, 8.5 * sc, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 1.8 * sc;
+    ctx.strokeStyle = strokeCol;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(sx - 4 * sc, sy + 4 * sc);
+    ctx.lineTo(sx - 4 * sc, sy - 4 * sc);
+    ctx.arc(sx - 4 * sc, sy + 4 * sc, 8 * sc, -Math.PI * 0.5, 0);
+    ctx.strokeStyle = "#1d4ed8";
+    ctx.lineWidth = 1.5 * sc;
+    ctx.stroke();
+  } else if (kind === "junction") {
+    // Diamond junction + intersection lines
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - 9 * sc);
+    ctx.lineTo(sx + 9 * sc, sy);
+    ctx.lineTo(sx, sy + 9 * sc);
+    ctx.lineTo(sx - 9 * sc, sy);
+    ctx.closePath();
+    ctx.fillStyle = isStart ? "#16a34a" : "#eff6ff";
+    ctx.fill();
+    ctx.lineWidth = 2 * sc;
+    ctx.strokeStyle = isStart ? "#16a34a" : strokeCol;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(sx - 4 * sc, sy); ctx.lineTo(sx + 4 * sc, sy);
+    ctx.moveTo(sx, sy - 4 * sc); ctx.lineTo(sx, sy + 4 * sc);
+    ctx.strokeStyle = isStart ? "#ffffff" : "#1d4ed8";
+    ctx.lineWidth = 1.6 * sc;
+    ctx.stroke();
+  } else if (kind === "stairs") {
+    ctx.beginPath();
+    ctx.roundRect(sx - 10 * sc, sy - 10 * sc, 20 * sc, 20 * sc, 5 * sc);
+    ctx.fillStyle = "#f5f3ff";
+    ctx.fill();
+    ctx.lineWidth = 2 * sc;
+    ctx.strokeStyle = "#7c3aed";
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(sx - 5 * sc, sy + 4 * sc);
+    ctx.lineTo(sx - 1 * sc, sy + 4 * sc);
+    ctx.lineTo(sx - 1 * sc, sy);
+    ctx.lineTo(sx + 3 * sc, sy);
+    ctx.lineTo(sx + 3 * sc, sy - 4 * sc);
+    ctx.lineTo(sx + 6 * sc, sy - 4 * sc);
+    ctx.strokeStyle = "#6d28d9";
+    ctx.lineWidth = 1.8 * sc;
+    ctx.stroke();
+  } else if (kind === "elevator") {
+    ctx.beginPath();
+    ctx.roundRect(sx - 10 * sc, sy - 10 * sc, 20 * sc, 20 * sc, 5 * sc);
+    ctx.fillStyle = "#dbeafe";
+    ctx.fill();
+    ctx.lineWidth = 2 * sc;
+    ctx.strokeStyle = "#1d4ed8";
+    ctx.stroke();
+    ctx.fillStyle = "#1d4ed8";
+    // Up & Down micro triangles
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - 5.5 * sc); ctx.lineTo(sx - 3.5 * sc, sy - 1 * sc); ctx.lineTo(sx + 3.5 * sc, sy - 1 * sc);
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(sx, sy + 5.5 * sc); ctx.lineTo(sx - 3.5 * sc, sy + 1 * sc); ctx.lineTo(sx + 3.5 * sc, sy + 1 * sc);
+    ctx.closePath(); ctx.fill();
+  } else {
+    // Corridor walkway node
+    ctx.beginPath();
+    ctx.arc(sx, sy, 6.2 * sc, 0, Math.PI * 2);
+    ctx.fillStyle = isStart ? "#16a34a" : (inRoute ? "#1d4ed8" : "#eff6ff");
+    ctx.fill();
+    ctx.lineWidth = 2 * sc;
+    ctx.strokeStyle = isStart ? "#ffffff" : (n.confirmed ? "#2563eb" : "#f59e0b");
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function draw() {
+  const sc = dpr();
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle architectural grid (toggleable)
+  if (opts.grid) {
+    const step = Math.max(22 * sc, Math.min(72 * sc, cam.scale));
+    ctx.strokeStyle = "#f1f5f9";
+    ctx.lineWidth = 1;
+    for (let gx = (W * 0.5) % step; gx < W; gx += step) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke(); }
+    for (let gy = (H * 0.5) % step; gy < H; gy += step) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
+  }
+
+  // Pre-baked occupancy bitmap drawn in ONE drawImage call
+  if (occCanvas && state.occupancy) {
     const o = state.occupancy;
-    const cellPx = o.res * cam.scale;
-    for (let r = 0; r < o.rows; r++) {
-      for (let c = 0; c < o.cols; c++) {
-        const val = o.data[r * o.cols + c];
-        const [sx, sy] = w2s(o.origin[0] + c * o.res, o.origin[1] + (r + 1) * o.res);
-        ctx.fillStyle = val === 0 ? "rgba(219,234,254,0.8)" : "rgba(148,163,184,0.32)";
-        ctx.fillRect(sx, sy, Math.ceil(cellPx) + 0.5, Math.ceil(cellPx) + 0.5);
-      }
-    }
+    const [x0, yTop] = w2s(o.origin[0], o.origin[1] + o.rows * o.res);
+    const [x1, yBot] = w2s(o.origin[0] + o.cols * o.res, o.origin[1]);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(occCanvas, x0, yTop, x1 - x0, yBot - yTop);
+    ctx.restore();
   }
 
   const byId = {};
   for (const n of state.nodes) byId[n.id] = n;
-  for (const e of state.edges) {
-    const a = byId[e.u], b = byId[e.v];
-    if (!a || !b) continue;
-    const [x1, y1] = w2s(a.x, a.y), [x2, y2] = w2s(b.x, b.y);
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-    ctx.strokeStyle = e.disabled ? "#94a3b8" : "#60a5fa";
-    ctx.lineWidth = 2.2 * window.devicePixelRatio;
-    ctx.stroke();
+
+  const routePairs = new Set();
+  for (let i = 0; i < (state.route || []).length - 1; i++) {
+    routePairs.add(state.route[i] + "|" + state.route[i + 1]);
+    routePairs.add(state.route[i + 1] + "|" + state.route[i]);
+  }
+  const routeSet = new Set(state.route || []);
+  const startId = (state.route && state.route.length) ? state.route[0] : null;
+  const destId = (state.route && state.route.length > 1) ? state.route[state.route.length - 1] : null;
+
+  // Corridors, architectural walkway sleeves & navigation route paths
+  if (opts.paths) {
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    // Layer 1: Soft architectural corridor sleeve under active walkable connections
+    for (const e of state.edges) {
+      if (e.disabled) continue;
+      const a = byId[e.u], b = byId[e.v];
+      if (!a || !b) continue;
+      const [x1, y1] = w2s(a.x, a.y), [x2, y2] = w2s(b.x, b.y);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = Math.max(10 * sc, Math.min(22 * sc, cam.scale * 0.45));
+      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+      ctx.strokeStyle = "#eff6ff";
+      ctx.lineWidth = Math.max(7 * sc, Math.min(18 * sc, cam.scale * 0.36));
+      ctx.stroke();
+    }
+
+    // Layer 2: Base structural edge strokes & disabled / stairs differentiation
+    for (const e of state.edges) {
+      const a = byId[e.u], b = byId[e.v];
+      if (!a || !b) continue;
+      const [x1, y1] = w2s(a.x, a.y), [x2, y2] = w2s(b.x, b.y);
+      const isRoute = routePairs.has(e.u + "|" + e.v);
+      ctx.save();
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+      if (e.disabled) {
+        ctx.strokeStyle = "#94a3b8";
+        ctx.setLineDash([5 * sc, 4 * sc]);
+        ctx.lineWidth = 2 * sc;
+        ctx.stroke();
+        // Small X closed marker at midpoint
+        const mx = (x1 + x2) * 0.5, my = (y1 + y2) * 0.5;
+        ctx.setLineDash([]);
+        ctx.strokeStyle = "#dc2626";
+        ctx.lineWidth = 1.6 * sc;
+        ctx.beginPath();
+        ctx.moveTo(mx - 3.5 * sc, my - 3.5 * sc); ctx.lineTo(mx + 3.5 * sc, my + 3.5 * sc);
+        ctx.moveTo(mx + 3.5 * sc, my - 3.5 * sc); ctx.lineTo(mx - 3.5 * sc, my + 3.5 * sc);
+        ctx.stroke();
+      } else if (isRoute) {
+        // Drawn in Layer 3 on top
+      } else if (!e.accessible || String(e.type || "") === "stairs") {
+        ctx.strokeStyle = "#8b5cf6";
+        ctx.setLineDash([4 * sc, 3 * sc]);
+        ctx.lineWidth = 2.1 * sc;
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = "#93c5fd";
+        ctx.lineWidth = 2 * sc;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Layer 3: Highlighted A* Route with directional chevrons
+    if ((state.route || []).length > 1) {
+      for (let i = 0; i < state.route.length - 1; i++) {
+        const a = byId[state.route[i]], b = byId[state.route[i + 1]];
+        if (!a || !b) continue;
+        const [x1, y1] = w2s(a.x, a.y), [x2, y2] = w2s(b.x, b.y);
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+        ctx.strokeStyle = "#1d4ed8";
+        ctx.lineWidth = 5.4 * sc;
+        ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+        ctx.strokeStyle = "#60a5fa";
+        ctx.lineWidth = 2.2 * sc;
+        ctx.stroke();
+        if (Math.hypot(x2 - x1, y2 - y1) > 22 * sc) {
+          drawArrowHead(x1, y1, x2, y2, "#ffffff", 4.6 * sc);
+        }
+      }
+    }
+
+    // Rubber-band line while connecting nodes
+    if (mode === "connect" && connectFrom && hoverWorldPt) {
+      const [x1, y1] = w2s(connectFrom.x, connectFrom.y);
+      const [x2, y2] = w2s(hoverWorldPt[0], hoverWorldPt[1]);
+      ctx.save();
+      ctx.setLineDash([6 * sc, 4 * sc]);
+      ctx.strokeStyle = "#1d4ed8";
+      ctx.lineWidth = 2.4 * sc;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
   }
 
-  for (const n of state.nodes) {
-    const [sx, sy] = w2s(n.x, n.y);
-    ctx.beginPath();
-    ctx.arc(sx, sy, 8 * window.devicePixelRatio, 0, Math.PI * 2);
-    ctx.fillStyle = (connectFrom && connectFrom.id === n.id) ? "#2563eb" : (n.confirmed ? "#1d4ed8" : "#f59e0b");
-    ctx.fill();
-    ctx.lineWidth = 2 * window.devicePixelRatio;
-    ctx.strokeStyle = "#ffffff";
-    ctx.stroke();
-    ctx.fillStyle = "#0f294a";
-    ctx.font = `600 ${Math.round(11 * window.devicePixelRatio)}px sans-serif`;
-    ctx.fillText(n.name, sx + 11 * window.devicePixelRatio, sy + 4);
+  // Landmarks / Nodes
+  if (opts.landmarks) {
+    for (const n of state.nodes) {
+      const [sx, sy] = w2s(n.x, n.y);
+      drawNodeGlyph(
+        n, sx, sy,
+        n.id === startId,
+        n.id === destId,
+        n.id === selectedId,
+        hoverNode && hoverNode.id === n.id,
+        connectFrom && connectFrom.id === n.id,
+        routeSet.has(n.id)
+      );
+    }
+  }
+
+  // Collision-free crisp label pills
+  if (opts.labels && opts.landmarks) {
+    const prio = (n) => {
+      if (n.id === startId || n.id === destId) return 0;
+      const k = nodeKind(n);
+      if (k === "room" || k === "entrance" || k === "elevator" || k === "stairs") return 1;
+      if (k === "junction" || k === "door") return 2;
+      return 3;
+    };
+    const ordered = [...state.nodes].sort((a, b) => prio(a) - prio(b));
+    const placed = [];
+    const fs = Math.round(10.5 * sc);
+    ctx.font = `600 ${fs}px 'Segoe UI', system-ui, sans-serif`;
+    const padX = 5 * sc, boxH = 16 * sc;
+
+    for (const n of ordered) {
+      const [sx, sy] = w2s(n.x, n.y);
+      if (sx < -40 || sx > W + 40 || sy < -30 || sy > H + 30) continue;
+      const tag = n.confirmed ? n.name : `${n.name} (auto)`;
+      const tw = ctx.measureText(tag).width + padX * 2;
+      const candidates = [
+        [sx + 13 * sc, sy - boxH * 0.5],
+        [sx - tw * 0.5, sy - 22 * sc],
+        [sx - tw - 13 * sc, sy - boxH * 0.5],
+        [sx - tw * 0.5, sy + 11 * sc]
+      ];
+      let chosen = null;
+      for (const [bx, by] of candidates) {
+        if (bx < 4 || bx + tw > W - 4 || by < 4 || by + boxH > H - 4) continue;
+        let hit = false;
+        for (const p of placed) {
+          if (!(bx + tw + 3 < p[0] || bx - 3 > p[0] + p[2] || by + boxH + 2 < p[1] || by - 2 > p[1] + p[3])) {
+            hit = true; break;
+          }
+        }
+        if (!hit) { chosen = [bx, by]; break; }
+      }
+      // Keep Start/Dest/Selected/Hovered visible even if crowded; skip overlapping minor waypoints
+      if (!chosen) {
+        if (n.id === startId || n.id === destId || n.id === selectedId || (hoverNode && hoverNode.id === n.id)) {
+          chosen = [Math.max(4, Math.min(W - tw - 4, sx + 12 * sc)), Math.max(4, Math.min(H - boxH - 4, sy - boxH * 0.5))];
+        } else {
+          continue;
+        }
+      }
+      placed.push([chosen[0], chosen[1], tw, boxH]);
+      ctx.save();
+      ctx.fillStyle = n.id === selectedId ? "#eff6ff" : "rgba(255,255,255,0.92)";
+      ctx.strokeStyle = n.id === selectedId ? "#1d4ed8" : "#cbd5e1";
+      ctx.lineWidth = 1 * sc;
+      ctx.beginPath();
+      ctx.roundRect(chosen[0], chosen[1], tw, boxH, 4 * sc);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = n.id === destId ? "#991b1b" : (n.id === startId ? "#166534" : "#0f294a");
+      ctx.fillText(tag, chosen[0] + padX, chosen[1] + boxH - 4.5 * sc);
+      ctx.restore();
+    }
   }
 }
 
 function evPt(e) {
   const rect = canvas.getBoundingClientRect();
-  return [(e.clientX - rect.left) * window.devicePixelRatio, (e.clientY - rect.top) * window.devicePixelRatio];
+  return [(e.clientX - rect.left) * dpr(), (e.clientY - rect.top) * dpr(), e.clientX - rect.left, e.clientY - rect.top];
+}
+
+function updateSelectedInfo(n) {
+  if (!n) return;
+  selectedId = n.id;
+  const stTxt = n.confirmed ? "Confirmed" : "Auto (unconfirmed)";
+  selInfo.innerHTML = `<b>${n.name}</b> · ${n.category || "Location"} · Floor ${n.floor || "Ground"} · (${n.x.toFixed(2)}, ${n.y.toFixed(2)}) · ${stTxt}`;
 }
 
 canvas.addEventListener("mousedown", e => {
@@ -121,46 +659,91 @@ canvas.addEventListener("mousedown", e => {
   const hit = hitNode(sx, sy);
   if (mode === "connect") {
     if (hit) {
-      if (!connectFrom) { connectFrom = hit; draw(); }
-      else if (connectFrom.id !== hit.id) {
+      updateSelectedInfo(hit);
+      if (!connectFrom) {
+        connectFrom = hit;
+        hint.textContent = `Connect from "${hit.name}" -> click target location`;
+        draw();
+      } else if (connectFrom.id !== hit.id) {
         seq += 1;
         postMsg("streamlit:setComponentValue", { value: { seq, action: "add_edge", source_id: connectFrom.id, target_id: hit.id } });
+        hint.textContent = `Connected ${connectFrom.name} -> ${hit.name}`;
         connectFrom = null;
         draw();
-      } else { connectFrom = null; draw(); }
+      } else {
+        connectFrom = null;
+        hint.textContent = "Connect mode: click first node, then target node";
+        draw();
+      }
     }
     return;
   }
-  if (hit) { dragNode = hit; } else { panning = true; lastPt = [sx, sy]; }
+  if (hit) {
+    updateSelectedInfo(hit);
+    dragNode = hit;
+    dragStartPos = [hit.x, hit.y];
+  } else {
+    panning = true;
+    lastPt = [sx, sy];
+  }
+  draw();
 });
 
 window.addEventListener("mousemove", e => {
-  const [sx, sy] = evPt(e);
+  const [sx, sy, cx, cy] = evPt(e);
+  hoverWorldPt = s2w(sx, sy);
   if (dragNode) {
-    const [wx, wy] = s2w(sx, sy);
-    dragNode.x = Number(wx.toFixed(3));
-    dragNode.y = Number(wy.toFixed(3));
+    dragNode.x = Number(hoverWorldPt[0].toFixed(3));
+    dragNode.y = Number(hoverWorldPt[1].toFixed(3));
+    tip.style.display = "none";
     draw();
-  } else if (panning) {
+    return;
+  }
+  if (panning) {
     cam.x -= (sx - lastPt[0]) / cam.scale;
     cam.y += (sy - lastPt[1]) / cam.scale;
     lastPt = [sx, sy];
+    tip.style.display = "none";
     draw();
+    return;
+  }
+  const hit = hitNode(sx, sy);
+  if (hit !== hoverNode) {
+    hoverNode = hit;
+    canvas.classList.toggle("node-hover", Boolean(hit) && mode === "move");
+    draw();
+  } else if (mode === "connect" && connectFrom) {
+    draw();
+  }
+  if (hit) {
+    tip.innerHTML = `<b>${hit.name}</b><br>${hit.category || "Room"} · Floor ${hit.floor || "Ground"} · (${hit.x.toFixed(1)}, ${hit.y.toFixed(1)})`;
+    tip.style.left = Math.min(canvas.parentElement.clientWidth - 190, Math.max(8, cx + 14)) + "px";
+    tip.style.top = Math.max(8, cy - 38) + "px";
+    tip.style.display = "block";
+  } else {
+    tip.style.display = "none";
   }
 });
 
 window.addEventListener("mouseup", () => {
   if (dragNode) {
-    seq += 1;
-    postMsg("streamlit:setComponentValue", { value: { seq, action: "move_node", location_id: dragNode.id, x: dragNode.x, y: dragNode.y } });
+    const moved = dragStartPos && (Math.hypot(dragNode.x - dragStartPos[0], dragNode.y - dragStartPos[1]) > 0.002);
+    if (moved) {
+      seq += 1;
+      postMsg("streamlit:setComponentValue", { value: { seq, action: "move_node", location_id: dragNode.id, x: dragNode.x, y: dragNode.y } });
+      updateSelectedInfo(dragNode);
+    }
     dragNode = null;
+    dragStartPos = null;
   }
   panning = false;
 });
 
+canvas.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+
 canvas.addEventListener("wheel", e => {
   e.preventDefault();
-  cam.scale *= e.deltaY < 0 ? 1.15 : 0.87;
+  cam.scale = Math.max(2.0, Math.min(260.0, cam.scale * (e.deltaY < 0 ? 1.15 : 0.87)));
   draw();
 }, { passive: false });
 
@@ -168,15 +751,36 @@ document.getElementById("modeMove").onclick = () => {
   mode = "move"; connectFrom = null;
   document.getElementById("modeMove").classList.add("active");
   document.getElementById("modeConnect").classList.remove("active");
+  canvas.classList.remove("connect-mode");
+  hint.textContent = "Drag node to move · Click to inspect";
   draw();
 };
 document.getElementById("modeConnect").onclick = () => {
   mode = "connect"; connectFrom = null;
   document.getElementById("modeConnect").classList.add("active");
   document.getElementById("modeMove").classList.remove("active");
+  canvas.classList.add("connect-mode");
+  hint.textContent = "Connect mode: click source node, then target node";
   draw();
 };
+
+document.getElementById("btnZIn").onclick = () => { cam.scale = Math.min(260, cam.scale * 1.25); draw(); };
+document.getElementById("btnZOut").onclick = () => { cam.scale = Math.max(2, cam.scale * 0.8); draw(); };
+document.getElementById("btnFit").onclick = fitCamera;
 document.getElementById("btnReset").onclick = fitCamera;
+
+function bindToggle(id, prop) {
+  const el = document.getElementById(id);
+  el.onclick = () => {
+    opts[prop] = !opts[prop];
+    el.classList.toggle("on", opts[prop]);
+    draw();
+  };
+}
+bindToggle("tGrid", "grid");
+bindToggle("tLabels", "labels");
+bindToggle("tLandmarks", "landmarks");
+bindToggle("tPaths", "paths");
 
 window.addEventListener("message", e => {
   if (e.data && e.data.type === "streamlit:render") {
@@ -185,15 +789,18 @@ window.addEventListener("message", e => {
     state.nodes = (args.nodes || []).map(n => Object.assign({}, n));
     state.edges = (args.edges || []).map(ed => Object.assign({}, ed));
     state.occupancy = args.occupancy || null;
+    state.route = args.route || [];
+    state.unit = args.unit_label || "rel. units";
+    bakeOccupancy();
     resize();
     if (firstLoad) fitCamera(); else draw();
-    postMsg("streamlit:setFrameHeight", { height: 470 });
+    postMsg("streamlit:setFrameHeight", { height: FRAME_H });
   }
 });
 
 window.addEventListener("resize", resize);
 postMsg("streamlit:componentReady", { apiVersion: 1 });
-postMsg("streamlit:setFrameHeight", { height: 470 });
+postMsg("streamlit:setFrameHeight", { height: FRAME_H });
 </script>
 </body>
 </html>

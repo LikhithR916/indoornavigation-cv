@@ -1,4 +1,4 @@
-"""Bidirectional Streamlit component for interactive drag-and-drop 2D map editing."""
+"""Bidirectional Streamlit component for interactive drag-and-drop 2D indoor floor-plan editing."""
 
 from __future__ import annotations
 
@@ -15,13 +15,17 @@ def map_editor_canvas(
     nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
     occupancy: dict[str, Any] | None = None,
+    route: list[str] | None = None,
+    unit_label: str = "rel. units",
     key: str = "admin_map_editor",
 ) -> dict[str, Any] | None:
-    """Render interactive drag/connect map editor and return latest user edit action."""
+    """Render interactive architectural 2D floor-plan editor and return user move/connect edits."""
     return _map_editor_func(
         nodes=nodes,
         edges=edges,
         occupancy=occupancy,
+        route=route or [],
+        unit_label=unit_label,
         key=key,
         default=None,
     )

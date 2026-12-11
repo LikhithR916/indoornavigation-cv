@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from modules.guidance import (
     evaluate_live_navigation_progress,
     format_simple_cue,
 )
+from modules.indoor_map import IndoorMap
 from modules.live_localizer import LiveCameraLocalizer
 from modules.localization import LocalizationConfig, ORBVisualLocalizer, build_reference_records
 from modules.ocr import get_ocr_backend
@@ -43,6 +45,7 @@ from modules.realtime_nav import (
 )
 from modules.scale import format_distance
 from modules.security import validate_image_upload
+from modules.slam.base import load_map_artifacts
 from modules.storage import StorageManager
 from modules.vis_2d import render_2d_map_html
 from modules.vis_3d import render_3d_map_html
@@ -63,6 +66,41 @@ def _get_localizer() -> ORBVisualLocalizer:
 @st.cache_data(max_entries=4, show_spinner=False)
 def _cached_video_samples(data: bytes, suffix: str):
     return camera.sample_video_bytes(data, suffix, max_frames=160)
+
+
+@st.cache_data(max_entries=16, show_spinner=False)
+def _cached_slam_occ_payload(map_id: str, updated_at: str, map_dir: str) -> dict[str, Any] | None:
+    """Cache serialized 2D occupancy grid payload keyed by immutable SLAM map version."""
+    _ = (map_id, updated_at)
+    try:
+        sm = load_map_artifacts(map_dir)
+    except Exception:
+        return None
+    if not sm.occupancy_grid or sm.occupancy_grid.get("grid") is None:
+        return None
+    g = np.asarray(sm.occupancy_grid["grid"], dtype=np.uint8)
+    return {
+        "rows": int(g.shape[0]),
+        "cols": int(g.shape[1]),
+        "origin": [float(sm.occupancy_grid["origin_xy"][0]), float(sm.occupancy_grid["origin_xy"][1])],
+        "res": float(sm.occupancy_grid["resolution_m"]),
+        "data": g.flatten().tolist(),
+    }
+
+
+@st.cache_data(max_entries=12, show_spinner=False)
+def _cached_env_preview_png(env_id: str, updated_at: str, db_path: str, env_name: str) -> bytes | None:
+    """Cache static floor preview PNG bytes keyed by environment updated_at to avoid CPU matplotlib reruns."""
+    _ = updated_at
+    tmp_storage = StorageManager(db_path=db_path)
+    imap = tmp_storage.load_indoor_map(env_id)
+    if not imap.locations:
+        return None
+    fig = visualization.indoor_map_figure(imap, title=f"{env_name} Preview")
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=110, bbox_inches="tight")
+    plt.close(fig)
+    return buf.getvalue()
 
 
 def _capture_frame_input(
@@ -371,11 +409,9 @@ def render_user_available_maps(storage: StorageManager) -> None:
                 unsafe_allow_html=True,
             )
             try:
-                imap = storage.load_indoor_map(env_id)
-                if imap.locations:
-                    fig = visualization.indoor_map_figure(imap, title=f"{env['name']} Preview")
-                    st.pyplot(fig)
-                    plt.close(fig)
+                png_bytes = _cached_env_preview_png(env_id, str(env["updated_at"]), str(storage.db_path), env["name"])
+                if png_bytes:
+                    st.image(png_bytes, width="stretch")
             except Exception:
                 pass
             if st.button("Start Navigation", key=f"user_start_nav_{env_id}", type="primary", width="stretch"):
@@ -2009,7 +2045,47 @@ def render_map_manager(
                                 st.rerun()
 
                 with c_map:
-                    indoor_map = storage.load_indoor_map(env_id)
+                    slam_maps = storage.list_slam_maps(env_id)
+                    any_cal = any(bool(m.get("is_scale_calibrated")) for m in slam_maps)
+                    scale_fac = float(slam_maps[0]["scale_factor"]) if slam_maps else 1.0
+                    # Reuse already-loaded locations & connections without redundant SQLite queries
+                    indoor_map = IndoorMap(
+                        name=active_env["name"],
+                        building_type=active_env["building_type"],
+                        environment_id=env_id,
+                        is_scale_calibrated=any_cal,
+                        scale_factor=scale_fac,
+                    )
+                    for loc in locations:
+                        indoor_map.add_location(
+                            location_id=loc["location_id"],
+                            name=loc["name"],
+                            floor=loc["floor"],
+                            category=loc["category"],
+                            description=loc["description"],
+                            x=loc["x"],
+                            y=loc["y"],
+                            z=loc.get("z"),
+                            node_source=loc.get("node_source", "manual"),
+                            confirmed=bool(loc.get("confirmed", 1)),
+                            map_id=loc.get("map_id", ""),
+                            qr_code=loc.get("qr_code", ""),
+                        )
+                    for edge in conns:
+                        if edge["source_id"] in indoor_map.locations and edge["target_id"] in indoor_map.locations:
+                            indoor_map.connect(
+                                location_a=edge["source_id"],
+                                location_b=edge["target_id"],
+                                distance=edge["distance"],
+                                connection_type=edge["connection_type"],
+                                bidirectional=edge["bidirectional"],
+                                accessible=edge["accessible"],
+                                notes=edge["notes"],
+                                disabled=bool(edge.get("disabled", 0)),
+                                node_source=edge.get("node_source", "manual"),
+                                confirmed=bool(edge.get("confirmed", 1)),
+                            )
+
                     isolated = indoor_map.find_isolated_locations()
                     components_list = indoor_map.get_connected_components()
                     adm_ok, adm_msgs = indoor_map.validate_heuristic_admissibility()
@@ -2025,11 +2101,34 @@ def render_map_manager(
                     if not adm_ok:
                         st.warning("A* heuristic admissibility notice: " + "; ".join(adm_msgs[:3]))
 
-                    st.markdown("##### Interactive Map Editor (Drag Nodes / Click-Connect Edges)")
+                    st.markdown("##### Interactive Floor-Plan Editor (Drag Nodes / Click-Connect Edges)")
+                    pv1, pv2, pv3 = st.columns([1.2, 1.4, 1.4])
+                    preview_on = pv1.toggle("Preview A* Path", value=False, key=f"ed_pv_on_{env_id}")
+                    preview_route: list[str] = []
+                    if preview_on and len(loc_ids) >= 2:
+                        pv_src = pv2.selectbox(
+                            "Start", loc_ids, format_func=lambda x: loc_labels[x], key=f"ed_pv_s_{env_id}"
+                        )
+                        pv_dst = pv3.selectbox(
+                            "Dest",
+                            loc_ids,
+                            index=min(1, len(loc_ids) - 1),
+                            format_func=lambda x: loc_labels[x],
+                            key=f"ed_pv_d_{env_id}",
+                        )
+                        if pv_src != pv_dst:
+                            pv_plan = indoor_map.plan_route(pv_src, pv_dst, algorithm="A*")
+                            if pv_plan["found"]:
+                                preview_route = pv_plan["route"]
+                            else:
+                                st.caption(f"Route preview: {pv_plan['message']}")
+
                     ed_nodes = [
                         {
                             "id": loc["location_id"],
                             "name": loc["name"],
+                            "category": loc.get("category", "Room"),
+                            "floor": loc.get("floor", "Ground"),
                             "x": float(loc["x"]) if loc.get("x") is not None else float(idx * 2.0),
                             "y": float(loc["y"]) if loc.get("y") is not None else 0.0,
                             "confirmed": bool(loc.get("confirmed", 1)),
@@ -2037,30 +2136,31 @@ def render_map_manager(
                         for idx, loc in enumerate(locations)
                     ]
                     ed_edges = [
-                        {"u": c["source_id"], "v": c["target_id"], "disabled": bool(c.get("disabled", 0))}
-                        for c in storage.list_connections(env_id)
+                        {
+                            "u": c["source_id"],
+                            "v": c["target_id"],
+                            "type": c.get("connection_type", "corridor"),
+                            "accessible": bool(c.get("accessible", 1)),
+                            "disabled": bool(c.get("disabled", 0)),
+                        }
+                        for c in conns
                     ]
-                    slam_maps = storage.list_slam_maps(env_id)
                     occ_arg = None
                     if slam_maps:
-                        try:
-                            sm = storage.load_slam_map_result(slam_maps[0]["map_id"])
-                            if sm.occupancy_grid:
-                                g = np.asarray(sm.occupancy_grid["grid"], dtype=np.uint8)
-                                occ_arg = {
-                                    "rows": int(g.shape[0]),
-                                    "cols": int(g.shape[1]),
-                                    "origin": [
-                                        float(sm.occupancy_grid["origin_xy"][0]),
-                                        float(sm.occupancy_grid["origin_xy"][1]),
-                                    ],
-                                    "res": float(sm.occupancy_grid["resolution_m"]),
-                                    "data": g.flatten().tolist(),
-                                }
-                        except Exception:
-                            occ_arg = None
+                        occ_arg = _cached_slam_occ_payload(
+                            str(slam_maps[0]["map_id"]),
+                            str(slam_maps[0].get("updated_at") or slam_maps[0].get("created_at") or ""),
+                            str(slam_maps[0]["map_dir"]),
+                        )
 
-                    ed_event = map_editor_canvas(ed_nodes, ed_edges, occupancy=occ_arg, key=f"editor_{env_id}")
+                    ed_event = map_editor_canvas(
+                        ed_nodes,
+                        ed_edges,
+                        occupancy=occ_arg,
+                        route=preview_route,
+                        unit_label="m (calibrated)" if any_cal else "rel. units",
+                        key=f"editor_{env_id}",
+                    )
                     if isinstance(ed_event, dict):
                         last_seq = st.session_state.get(f"editor_seq_{env_id}")
                         if ed_event.get("seq") != last_seq:
@@ -2075,8 +2175,8 @@ def render_map_manager(
                                 )
                                 st.rerun()
                             elif ed_event.get("action") == "add_edge":
-                                s_loc = storage.get_location(ed_event["source_id"])
-                                t_loc = storage.get_location(ed_event["target_id"])
+                                s_loc = indoor_map.locations.get(ed_event["source_id"])
+                                t_loc = indoor_map.locations.get(ed_event["target_id"])
                                 d_val = 2.0
                                 if s_loc and t_loc and s_loc.get("x") is not None and t_loc.get("x") is not None:
                                     d_val = max(0.5, float(np.hypot(t_loc["x"] - s_loc["x"], t_loc["y"] - s_loc["y"])))
@@ -2090,9 +2190,14 @@ def render_map_manager(
                                 )
                                 st.rerun()
 
-                    fig = visualization.indoor_map_figure(indoor_map, title=f"{active_env['name']} — Indoor Map Graph")
-                    st.pyplot(fig)
-                    plt.close(fig)
+                    if st.checkbox("Show Printable Static Figure (optional)", value=False, key=f"ed_static_{env_id}"):
+                        fig = visualization.indoor_map_figure(
+                            indoor_map,
+                            primary_route=preview_route or None,
+                            title=f"{active_env['name']} — Indoor Map Graph",
+                        )
+                        st.pyplot(fig)
+                        plt.close(fig)
 
 
 def render_analytics_history(
