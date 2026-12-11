@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from io import BytesIO
 import json
 import os
@@ -54,14 +55,22 @@ def sample_video_bytes(data: bytes, suffix: str = ".mp4", max_frames: int = 120)
         Path(filename).unlink(missing_ok=True)
 
 
+def decode_base64_rgb(data_url: str) -> np.ndarray:
+    """Decode a base64 or data-URL JPEG/PNG string into an RGB numpy array."""
+    raw_b64 = data_url.split(",", 1)[1] if "," in data_url else data_url
+    raw_bytes = base64.b64decode(raw_b64)
+    return image_from_bytes(raw_bytes)
+
+
 def _open_cv2_capture(camera_index: int):
     import cv2
 
     if sys.platform.startswith("win"):
-        cap = cv2.VideoCapture(int(camera_index), cv2.CAP_DSHOW)
-        if cap.isOpened():
-            return cap
-        cap.release()
+        for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
+            cap = cv2.VideoCapture(int(camera_index), backend)
+            if cap.isOpened():
+                return cap
+            cap.release()
     return cv2.VideoCapture(int(camera_index))
 
 

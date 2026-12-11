@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import io
 from pathlib import Path
 import tempfile
 import unittest
 
 import numpy as np
+from PIL import Image
 
 from modules.auth import PermissionDeniedError
+from modules.camera import decode_base64_rgb
+from modules.components.live_camera_ar import live_camera_ar_view
 from modules.guidance import format_simple_cue
 from modules.indoor_map import IndoorMap
 from modules.realtime_nav import RealtimeNavigationController
@@ -143,6 +148,20 @@ class UiUpgradeAndPublishingTests(unittest.TestCase):
         cleared = ctrl.clear_navigation()
         self.assertEqual(cleared["route_status"], "idle")
         self.assertIsNone(cleared["plan"])
+
+    def test_base64_frame_decode_and_ar_component_assets(self) -> None:
+        arr = np.full((64, 96, 3), 140, dtype=np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(arr).save(buf, format="JPEG")
+        data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        decoded = decode_base64_rgb(data_url)
+        self.assertEqual(decoded.shape, (64, 96, 3))
+        self.assertTrue(callable(live_camera_ar_view))
+        index_html = Path(__file__).resolve().parent.parent / "modules/components/live_camera_ar/index.html"
+        self.assertTrue(index_html.exists())
+        text = index_html.read_text(encoding="utf-8")
+        self.assertIn("getUserMedia", text)
+        self.assertIn("streamlit:setComponentValue", text)
 
 
 if __name__ == "__main__":

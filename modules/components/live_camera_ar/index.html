@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #0b1220;
+    color: #f8fafc;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    overflow: hidden;
+  }
+  .wrap {
+    position: relative;
+    width: 100%;
+    background: #0f172a;
+    border: 1.5px solid #93c5fd;
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    height: 330px;
+    background: #0b1220;
+  }
+  video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+  }
+  .toolbar {
+    display: flex;
+    gap: 8px;
+    padding: 8px 10px;
+    background: #eff6ff;
+    border-top: 1px solid #bfdbfe;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .btn {
+    background: #ffffff;
+    color: #0f294a;
+    border: 1px solid #bfdbfe;
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn.primary {
+    background: #1d4ed8;
+    color: #ffffff;
+    border-color: #1d4ed8;
+  }
+  .status-pill {
+    font-size: 11px;
+    font-weight: 600;
+    color: #0f294a;
+    margin-left: auto;
+  }
+  .err-overlay {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    text-align: center;
+    padding: 18px;
+    background: rgba(15, 23, 42, 0.90);
+    color: #f8fafc;
+    z-index: 5;
+  }
+  .err-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: #93c5fd;
+    margin-bottom: 6px;
+  }
+  .err-body {
+    font-size: 12.5px;
+    color: #e2e8f0;
+    max-width: 400px;
+    line-height: 1.45;
+    margin-bottom: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="stage" id="stage">
+    <video id="vid" autoplay playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <div class="err-overlay" id="errBox">
+      <div class="err-title" id="errTitle">Opening Live Camera...</div>
+      <div class="err-body" id="errMsg">Allow camera permission if your browser asks.</div>
+      <button class="btn primary" id="btnRetryOverlay">Open / Retry Camera</button>
+    </div>
+  </div>
+  <div class="toolbar">
+    <button class="btn primary" id="btnScan">Localize Current View</button>
+    <button class="btn" id="btnSwitch">Flip Lens</button>
+    <button class="btn" id="btnRestart">Restart Cam</button>
+    <span class="status-pill" id="camState">Starting camera...</span>
+  </div>
+</div>
+
+<script>
+(function() {
+  const FRAME_HEIGHT = 385;
+  function postMsg(type, extra) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, extra || {}), "*");
+  }
+
+  const video = document.getElementById("vid");
+  const canvas = document.getElementById("overlay");
+  const ctx = canvas.getContext("2d");
+  const errBox = document.getElementById("errBox");
+  const errTitle = document.getElementById("errTitle");
+  const errMsg = document.getElementById("errMsg");
+  const camState = document.getElementById("camState");
+
+  const snapCanvas = document.createElement("canvas");
+  const snapCtx = snapCanvas.getContext("2d");
+
+  let hud = {
+    destination_name: "",
+    location_name: "Searching...",
+    route_status: "idle",
+    next_instruction: "Select destination & anchor/scan to start",
+    remaining_label: "",
+    eta_text: "",
+    steer_deg: 0,
+    localized: false,
+    confidence: 0,
+    safety_severity: "clear",
+    scan_badge: "",
+    facing_mode: "environment",
+    paused: false,
+    auto_capture: true,
+    capture_interval_ms: 2000,
+    minimap: null
+  };
+
+  let currentFacing = "environment";
+  let lastPropFacing = "environment";
+  let streamActive = false;
+  let startingCam = false;
+  let seq = 0;
+  let lastCapAt = 0;
+  let didInitialSnap = false;
+
+  function showErr(title, msg) {
+    errTitle.textContent = title;
+    errMsg.textContent = msg;
+    errBox.style.display = "flex";
+  }
+
+  function hideErr() {
+    errBox.style.display = "none";
+  }
+
+  function stopStream() {
+    if (window.__indnavCamStream) {
+      window.__indnavCamStream.getTracks().forEach(t => t.stop());
+      window.__indnavCamStream = null;
+    }
+    streamActive = false;
+  }
+
+  async function startCamera(facing) {
+    if (startingCam) return;
+    startingCam = true;
+    hideErr();
+    camState.textContent = "Requesting camera...";
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      startingCam = false;
+      camState.textContent = "Blocked (non-secure/webview)";
+      showErr(
+        "Browser Camera Unavailable Here",
+        "Open http://localhost:8501 in Chrome/Edge (or run start_mobile_https.py for mobile HTTPS). If inside an IDE preview pane, choose Local OpenCV Webcam Polling above."
+      );
+      return;
+    }
+
+    stopStream();
+    const tries = [
+      { video: { facingMode: { ideal: facing }, width: { ideal: 960 }, height: { ideal: 540 } }, audio: false },
+      { video: true, audio: false }
+    ];
+    let lastErr = null;
+    for (const constraints of tries) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        window.__indnavCamStream = stream;
+        video.srcObject = stream;
+        await video.play();
+        streamActive = true;
+        didInitialSnap = false;
+        const tracks = stream.getVideoTracks();
+        const lbl = tracks.length ? (tracks[0].label || "Live Camera") : "Live Camera";
+        camState.textContent = "LIVE: " + lbl.slice(0, 26);
+        hideErr();
+        startingCam = false;
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    startingCam = false;
+    const ename = (lastErr && lastErr.name) || "CameraError";
+    if (ename === "NotAllowedError" || ename === "PermissionDeniedError") {
+      camState.textContent = "Permission Denied";
+      showErr(
+        "Camera Permission Blocked",
+        "Click the lock/camera icon in your Chrome or Edge address bar, set Camera to Allow, and click Open / Retry Camera. Also check Windows Settings -> Privacy & security -> Camera."
+      );
+    } else if (ename === "NotFoundError" || ename === "DevicesNotFoundError") {
+      camState.textContent = "No Camera Found";
+      showErr(
+        "No Browser Webcam Detected",
+        "No camera was reported by the browser. Connect a camera or switch backend above to Local OpenCV Webcam Polling."
+      );
+    } else if (ename === "NotReadableError" || ename === "TrackStartError") {
+      camState.textContent = "Camera Busy";
+      showErr(
+        "Camera In Use By Another App",
+        "Close Zoom/Teams/Camera or other browser tabs locking your webcam, then click Open / Retry Camera."
+      );
+    } else {
+      camState.textContent = ename;
+      showErr("Could Not Open Camera (" + ename + ")", (lastErr && lastErr.message) || "Check browser and OS camera permissions.");
+    }
+  }
+
+  function sendSnapshot() {
+    if (!streamActive || video.readyState < 2 || !video.videoWidth) return;
+    const targetW = 480;
+    const targetH = Math.max(240, Math.round((video.videoHeight / video.videoWidth) * targetW));
+    snapCanvas.width = targetW;
+    snapCanvas.height = targetH;
+    snapCtx.drawImage(video, 0, 0, targetW, targetH);
+    const dataUrl = snapCanvas.toDataURL("image/jpeg", 0.74);
+    seq += 1;
+    lastCapAt = performance.now();
+    postMsg("streamlit:setComponentValue", { value: { seq: seq, image_b64: dataUrl } });
+  }
+
+  function resizeOverlay() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const cw = Math.max(280, Math.round(rect.width * dpr));
+    const ch = Math.max(220, Math.round(rect.height * dpr));
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+  }
+
+  function drawOverlay() {
+    resizeOverlay();
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    const barH = Math.round(Math.max(66, Math.min(86, h * 0.22)));
+
+    const hasRoute = (
+      ["planned", "on_route", "rerouted", "arrived"].includes(hud.route_status)
+    );
+
+    if (hasRoute) {
+      const steer = Math.max(-75, Math.min(75, Number(hud.steer_deg || 0)));
+      const rad = (steer * Math.PI) / 180;
+      const lat = -Math.sin(rad) * (w * 0.29);
+
+      if (hud.route_status === "arrived") {
+        const cx = w * 0.5;
+        const cy = h * 0.78;
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, w * 0.14, h * 0.06, 0, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(0, 216, 255, 0.45)";
+        ctx.fill();
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "#10b981";
+        ctx.stroke();
+        ctx.font = "bold " + Math.round(h * 0.055) + "px Segoe UI, sans-serif";
+        ctx.fillStyle = "#ffffff";
+        ctx.textAlign = "center";
+        ctx.fillText("ARRIVED", cx, cy + 6);
+        ctx.restore();
+      } else {
+        const p0 = [w * 0.5, h * 0.94];
+        const p1 = [w * 0.5 + lat * 0.3, h * 0.74];
+        const p2 = [w * 0.5 + lat, h * 0.56];
+        const ptAt = (t) => {
+          const mt = 1 - t;
+          const x = mt * mt * p0[0] + 2 * mt * t * p1[0] + t * t * p2[0];
+          const y = mt * mt * p0[1] + 2 * mt * t * p1[1] + t * t * p2[1];
+          const dx = 2 * mt * (p1[0] - p0[0]) + 2 * t * (p2[0] - p1[0]);
+          const dy = 2 * mt * (p1[1] - p0[1]) + 2 * t * (p2[1] - p1[1]);
+          return [x, y, Math.atan2(dy, dx)];
+        };
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.quadraticCurveTo(p1[0], p1[1], p2[0], p2[1]);
+        ctx.strokeStyle = "rgba(0, 175, 255, 0.35)";
+        ctx.lineWidth = Math.max(10, w * 0.028);
+        ctx.lineCap = "round";
+        ctx.stroke();
+
+        const pulse = 0.75 + 0.25 * Math.sin(performance.now() / 260);
+        for (const t of [0.14, 0.44, 0.74]) {
+          const [cx, cy, ang] = ptAt(t);
+          const sc = 1 - 0.42 * t;
+          const fx = Math.cos(ang), fy = Math.sin(ang);
+          const rx = -fy, ry = fx;
+          const hw = Math.max(14, w * 0.072 * sc);
+          const lf = Math.max(12, h * 0.07 * sc);
+          const th = lf * 0.48;
+          ctx.beginPath();
+          ctx.moveTo(cx + fx * lf, cy + fy * lf);
+          ctx.lineTo(cx + rx * hw, cy + ry * hw + 3);
+          ctx.lineTo(cx + rx * hw * 0.72 - fx * th * 0.35, cy + ry * hw * 0.72 - fy * th * 0.35);
+          ctx.lineTo(cx + fx * (lf - th), cy + fy * (lf - th));
+          ctx.lineTo(cx - rx * hw * 0.72 - fx * th * 0.35, cy - ry * hw * 0.72 - fy * th * 0.35);
+          ctx.lineTo(cx - rx * hw, cy - ry * hw + 3);
+          ctx.closePath();
+          ctx.fillStyle = "rgba(0, 216, 255, " + (0.62 * pulse).toFixed(2) + ")";
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = "#e0f7ff";
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      if (hud.destination_name) {
+        const px = Math.max(w * 0.16, Math.min(w * 0.84, w * 0.5 + lat * 0.88));
+        const tipY = h * 0.48;
+        const pr = Math.max(14, Math.min(w, h) * 0.052);
+        const headY = tipY - pr * 2.15;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(px, tipY);
+        ctx.lineTo(px - pr * 0.92, headY + pr * 0.35);
+        ctx.lineTo(px + pr * 0.92, headY + pr * 0.35);
+        ctx.closePath();
+        ctx.fillStyle = "rgba(220, 38, 38, 0.92)";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(px, headY, pr, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(220, 38, 38, 0.95)";
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(px, headY, pr * 0.36, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+
+        const lbl = hud.destination_name.slice(0, 24);
+        ctx.font = "bold " + Math.max(12, Math.round(h * 0.042)) + "px Segoe UI, sans-serif";
+        const tw = ctx.measureText(lbl).width;
+        const bx = px - tw / 2 - 10;
+        const by = Math.max(barH + 6, headY - pr - 28);
+        ctx.fillStyle = "rgba(15, 41, 74, 0.92)";
+        ctx.fillRect(bx, by, tw + 20, 22);
+        ctx.strokeStyle = "#60a5fa";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(bx, by, tw + 20, 22);
+        ctx.fillStyle = "#ffffff";
+        ctx.textAlign = "center";
+        ctx.fillText(lbl, px, by + 15);
+        ctx.restore();
+      }
+    }
+
+    // Top AR HUD bar
+    ctx.save();
+    ctx.fillStyle = "rgba(11, 18, 32, 0.78)";
+    ctx.fillRect(0, 0, w, barH);
+    const fs1 = Math.max(12, Math.round(h * 0.045));
+    const fs2 = Math.max(11, Math.round(h * 0.038));
+    ctx.font = "bold " + fs1 + "px Segoe UI, sans-serif";
+    ctx.fillStyle = hud.localized ? "#34d399" : "#fbbf24";
+    const locTxt = hud.localized
+      ? "LOC: " + hud.location_name + " (" + Math.round((hud.confidence || 0) * 100) + "%)"
+      : "LOC: " + hud.location_name;
+    ctx.fillText(locTxt.slice(0, 48), 12, Math.round(barH * 0.33));
+
+    ctx.font = "500 " + fs2 + "px Segoe UI, sans-serif";
+    ctx.fillStyle = "#e2e8f0";
+    ctx.fillText((hud.next_instruction || "").slice(0, 56), 12, Math.round(barH * 0.62));
+
+    ctx.fillStyle = "#38bdf8";
+    const meta = hud.remaining_label
+      ? (hud.remaining_label + (hud.eta_text && hud.eta_text !== "n/a (uncalibrated)" ? " | ETA: " + hud.eta_text : ""))
+      : (hud.destination_name ? "DEST: " + hud.destination_name : "");
+    ctx.fillText(meta.slice(0, 48), 12, Math.round(barH * 0.88));
+
+    const sev = hud.safety_severity || "clear";
+    ctx.textAlign = "right";
+    ctx.font = "bold " + fs2 + "px Segoe UI, sans-serif";
+    ctx.fillStyle = sev === "danger" ? "#f87171" : (sev === "warning" ? "#fbbf24" : "#34d399");
+    ctx.fillText(sev === "danger" ? "OBSTACLE AHEAD" : (sev === "warning" ? "CAUTION" : "CLEAR"), w - 12, Math.round(barH * 0.34));
+    ctx.restore();
+
+    if (hud.scan_badge) {
+      ctx.save();
+      ctx.fillStyle = "rgba(16, 185, 129, 0.92)";
+      ctx.fillRect(12, barH + 8, 155, 24);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 12px Segoe UI, sans-serif";
+      ctx.fillText(hud.scan_badge.slice(0, 22), 20, barH + 24);
+      ctx.restore();
+    }
+
+    // Periodic localization snapshot (non-blocking)
+    const now = performance.now();
+    if (streamActive && !hud.paused) {
+      if (!didInitialSnap && video.readyState >= 2 && video.videoWidth > 0) {
+        didInitialSnap = true;
+        sendSnapshot();
+      } else if (hud.auto_capture && now - lastCapAt >= (hud.capture_interval_ms || 2000)) {
+        sendSnapshot();
+      }
+    }
+
+    requestAnimationFrame(drawOverlay);
+  }
+
+  document.getElementById("btnScan").onclick = sendSnapshot;
+  document.getElementById("btnRestart").onclick = () => startCamera(currentFacing);
+  document.getElementById("btnRetryOverlay").onclick = () => startCamera(currentFacing);
+  document.getElementById("btnSwitch").onclick = () => {
+    currentFacing = currentFacing === "environment" ? "user" : "environment";
+    startCamera(currentFacing);
+  };
+
+  window.addEventListener("message", e => {
+    if (e.data && e.data.type === "streamlit:render") {
+      const args = e.data.args || {};
+      const nextFacing = args.facing_mode || "environment";
+      const facingChanged = nextFacing !== lastPropFacing;
+      lastPropFacing = nextFacing;
+      if (facingChanged) currentFacing = nextFacing;
+      hud = Object.assign(hud, args);
+      if (hud.paused) {
+        if (streamActive) {
+          stopStream();
+          camState.textContent = "PAUSED";
+        }
+      } else if (!streamActive || facingChanged) {
+        startCamera(currentFacing);
+      }
+      postMsg("streamlit:setFrameHeight", { height: FRAME_HEIGHT });
+    }
+  });
+
+  postMsg("streamlit:componentReady", { apiVersion: 1 });
+  postMsg("streamlit:setFrameHeight", { height: FRAME_HEIGHT });
+  requestAnimationFrame(drawOverlay);
+})();
+</script>
+</body>
+</html>

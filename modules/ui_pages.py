@@ -17,6 +17,7 @@ import streamlit.components.v1 as components
 from config import BUILDING_TYPES, CONFIG, CONNECTION_TYPES, LOCATION_CATEGORIES
 from modules import camera, pathfinding, visualization
 from modules.audio_guidance import render_audio_guidance_html
+from modules.components.live_camera_ar import live_camera_ar_view
 from modules.components.map_editor import map_editor_canvas
 from modules.dead_reckoning import render_mobile_sensor_hud_html
 from modules.guidance import (
@@ -36,6 +37,7 @@ from modules.pipeline import (
 from modules.qr_anchor import detect_qr_anchor
 from modules.realtime_nav import (
     RealtimeNavigationController,
+    _infer_turn_angle_deg,
     draw_realtime_nav_hud,
     render_realtime_webrtc_navigator,
 )
@@ -638,11 +640,87 @@ def render_indoor_navigation(
                     )
                 rt_cam_src = st.radio(
                     "Real-time camera backend",
-                    ["Browser WebRTC Stream", "Local OpenCV Webcam Polling"],
+                    ["Instant Browser AR Camera (HTML5)", "Browser WebRTC Stream", "Local OpenCV Webcam Polling"],
                     horizontal=True,
                     key="nav_rt_cam_backend",
                 )
-                if rt_cam_src == "Browser WebRTC Stream":
+                if rt_cam_src == "Instant Browser AR Camera (HTML5)":
+                    old_reader = st.session_state.pop("persistent_webcam_reader", None)
+                    if old_reader is not None:
+                        old_reader.release()
+                    ar_c1, ar_c2 = st.columns([1.4, 1.0])
+                    cam_face = ar_c1.radio(
+                        "Camera lens",
+                        ["Rear Camera (environment)", "Front Camera (user)"],
+                        horizontal=True,
+                        key="nav_rt_ar_facing",
+                    )
+                    auto_cap = ar_c2.toggle(
+                        "Auto-localize (2s)",
+                        value=True,
+                        key="nav_rt_ar_autocap",
+                        help="Periodically sends a frame to run SLAM/ORB localization, OCR, QR, and YOLO checks.",
+                    )
+                    facing_mode = "user" if "Front" in cam_face else "environment"
+                    snap_now = rt_ctrl.get_snapshot()
+                    scan_txt = (
+                        "SCAN SUCCESSFUL"
+                        if snap_now.get("qr_payload")
+                        else (
+                            "POSITION LOCKED"
+                            if snap_now.get("localized") and snap_now.get("confidence", 0.0) >= 0.65
+                            else ""
+                        )
+                    )
+                    dest_label = loc_labels.get(dest_id, str(snap_now.get("destination_name") or ""))
+                    ar_event = live_camera_ar_view(
+                        destination_name=str(indoor_map.locations.get(dest_id, {}).get("name") or dest_label),
+                        location_name=str(snap_now.get("location_name") or snap_now.get("status") or "Searching..."),
+                        route_status=str(snap_now.get("route_status") or "idle"),
+                        next_instruction=str(
+                            snap_now.get("next_instruction") or "Point camera at hallway or anchor start below"
+                        ),
+                        remaining_label=str(snap_now.get("remaining_label") or ""),
+                        eta_text=str(snap_now.get("eta_text") or ""),
+                        steer_deg=_infer_turn_angle_deg(snap_now),
+                        localized=bool(snap_now.get("localized")),
+                        confidence=float(snap_now.get("confidence") or 0.0),
+                        safety_severity=str((snap_now.get("safety") or {}).get("severity") or "clear"),
+                        scan_badge=scan_txt,
+                        facing_mode=facing_mode,
+                        paused=(nav_state == "paused"),
+                        auto_capture=bool(auto_cap),
+                        capture_interval_ms=2000,
+                        key=f"live_ar_cam_{env_id}",
+                    )
+                    if isinstance(ar_event, dict) and ar_event.get("image_b64"):
+                        ev_seq = int(ar_event.get("seq") or 0)
+                        if ev_seq and ev_seq != int(st.session_state.get("last_ar_cam_seq") or 0):
+                            st.session_state["last_ar_cam_seq"] = ev_seq
+                            try:
+                                cap_rgb = camera.decode_base64_rgb(str(ar_event["image_b64"]))
+                                snap_upd = rt_ctrl.process_frame(
+                                    cap_rgb,
+                                    force=True,
+                                    run_obstacles=True,
+                                    run_doors=True,
+                                    use_detection=vision_settings["use_detection"],
+                                    confidence=vision_settings["confidence"],
+                                )
+                                if snap_upd.get("localized") and snap_upd.get("location_id"):
+                                    st.session_state["current_location_id"] = snap_upd["location_id"]
+                                    st.session_state["user_pos_xy"] = snap_upd["user_pos_xy"]
+                                    st.session_state["user_heading_deg"] = snap_upd["heading_deg"]
+                                    if snap_upd.get("plan"):
+                                        st.session_state["active_route_plan"] = snap_upd["plan"]
+                                        st.session_state["active_route_env_id"] = env_id
+                                    if snap_upd.get("deviation") is not None:
+                                        st.session_state["deviation_report"] = snap_upd["deviation"]
+                                if snap_upd.get("local_analysis"):
+                                    st.session_state["last_local_check"] = snap_upd["local_analysis"]
+                            except Exception as exc:
+                                st.warning(f"Live frame check skipped: {exc}")
+                elif rt_cam_src == "Browser WebRTC Stream":
                     old_reader = st.session_state.pop("persistent_webcam_reader", None)
                     if old_reader is not None:
                         old_reader.release()
@@ -1308,7 +1386,8 @@ def render_indoor_navigation(
                     _render_local_analysis_tabs(last_obs)
 
         is_nav_paused = st.session_state.get("nav_session_state") == "paused"
-        if is_rt_stream or is_rt_video:
+        active_cam_backend = str(st.session_state.get("nav_rt_cam_backend") or "Instant Browser AR Camera (HTML5)")
+        if is_rt_video or (is_rt_stream and active_cam_backend != "Instant Browser AR Camera (HTML5)"):
 
             @st.fragment(run_every=0.75)
             def _realtime_nav_fragment() -> None:
@@ -1408,8 +1487,11 @@ def render_indoor_navigation(
 
             _realtime_nav_fragment()
         else:
-            dev_rep_static: dict[str, Any] | None = st.session_state.get("deviation_report")
-            active_plan_static: dict[str, Any] | None = (
+            snap_static = rt_ctrl.get_snapshot() if is_rt_stream else {}
+            dev_rep_static: dict[str, Any] | None = snap_static.get("deviation") or st.session_state.get(
+                "deviation_report"
+            )
+            active_plan_static: dict[str, Any] | None = snap_static.get("plan") or (
                 st.session_state.get("active_route_plan")
                 if st.session_state.get("active_route_env_id") == env_id
                 else None
@@ -1417,10 +1499,15 @@ def render_indoor_navigation(
             _render_navigation_outputs(
                 dev_rep=dev_rep_static,
                 active_nav_plan=active_plan_static,
-                curr_loc_id=st.session_state.get("current_location_id"),
-                user_pos_xy=st.session_state.get("user_pos_xy"),
-                user_heading=st.session_state.get("user_heading_deg"),
-                last_obs=st.session_state.get("last_local_check"),
+                curr_loc_id=snap_static.get("location_id") or st.session_state.get("current_location_id"),
+                user_pos_xy=snap_static.get("user_pos_xy") or st.session_state.get("user_pos_xy"),
+                user_heading=(
+                    snap_static.get("heading_deg")
+                    if snap_static.get("heading_deg") is not None
+                    else st.session_state.get("user_heading_deg")
+                ),
+                last_obs=snap_static.get("local_analysis") or st.session_state.get("last_local_check"),
+                audio_override=str(snap_static.get("audio_event") or "idle") if is_rt_stream else None,
                 allow_3d_tab=True,
             )
 
