@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gc
 import math
+import os
 from pathlib import Path
 import threading
 import time
@@ -243,7 +245,6 @@ class PyColmapMapper(BaseMapper):
                 warnings.append(eff_intrinsics.warning)
 
         image_names: list[str] = []
-        raw_images_rgb: list[np.ndarray] = []
         for idx, (_, _, rgb) in enumerate(keyframes_raw):
             if rgb.shape[:2] != (h0, w0):
                 rgb = cv2.resize(rgb, (w0, h0), interpolation=cv2.INTER_AREA)
@@ -251,10 +252,13 @@ class PyColmapMapper(BaseMapper):
             bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
             cv2.imwrite(str(images_dir / fname), bgr)
             image_names.append(fname)
-            raw_images_rgb.append(rgb)
 
         if progress_cb:
             progress_cb(0.30, f"Extracting SIFT features on {len(image_names)} keyframes...")
+
+        # Cap COLMAP OpenMP/thread counts to prevent multi-thread OOM crashes on ~1 GB Cloud pods.
+        n_threads = max(1, min(2, int(os.environ.get("INDNAV_COLMAP_THREADS", "2"))))
+        gc.collect()
 
         cam_model, cam_params = eff_intrinsics.to_colmap_params()
         reader_opts = pycolmap.ImageReaderOptions()  # type: ignore[attr-defined]
@@ -263,6 +267,10 @@ class PyColmapMapper(BaseMapper):
 
         sift_opts = pycolmap.FeatureExtractionOptions()  # type: ignore[attr-defined]
         sift_opts.max_image_size = max(w0, h0)
+        sift_opts.num_threads = n_threads
+        sift_opts.use_gpu = False
+        if hasattr(sift_opts, "sift"):
+            sift_opts.sift.max_num_features = 2048
 
         pycolmap.extract_features(  # type: ignore[attr-defined]
             database_path=db_path,
@@ -278,20 +286,32 @@ class PyColmapMapper(BaseMapper):
         if progress_cb:
             progress_cb(0.50, "Matching keyframes & loop-closure candidates...")
 
+        match_opts = pycolmap.FeatureMatchingOptions()  # type: ignore[attr-defined]
+        match_opts.num_threads = n_threads
+        match_opts.use_gpu = False
+
         loop_pairs: list[tuple[str, str]] = []
         if len(image_names) <= 60:
-            pycolmap.match_exhaustive(database_path=db_path)  # type: ignore[attr-defined]
+            pycolmap.match_exhaustive(database_path=db_path, matching_options=match_opts)  # type: ignore[attr-defined]
         else:
             seq_opts = pycolmap.SequentialPairingOptions()  # type: ignore[attr-defined]
             seq_opts.overlap = 10
-            pycolmap.match_sequential(database_path=db_path, pairing_options=seq_opts)  # type: ignore[attr-defined]
-            loop_pairs = _detect_loop_pairs_orb(raw_images_rgb, image_names)
+            pycolmap.match_sequential(  # type: ignore[attr-defined]
+                database_path=db_path,
+                matching_options=match_opts,
+                pairing_options=seq_opts,
+            )
+            loop_pairs = _detect_loop_pairs_orb([kf[2] for kf in keyframes_raw], image_names)
             if loop_pairs:
                 pairs_file = work / "loop_pairs.txt"
                 pairs_file.write_text("\n".join(f"{a} {b}" for a, b in loop_pairs), encoding="utf-8")
                 pair_opts = pycolmap.ImportedPairingOptions()  # type: ignore[attr-defined]
                 pair_opts.match_list_path = pairs_file
-                pycolmap.match_image_pairs(database_path=db_path, pairing_options=pair_opts)  # type: ignore[attr-defined]
+                pycolmap.match_image_pairs(  # type: ignore[attr-defined]
+                    database_path=db_path,
+                    matching_options=match_opts,
+                    pairing_options=pair_opts,
+                )
 
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Mapping job cancelled by user.")
@@ -299,10 +319,15 @@ class PyColmapMapper(BaseMapper):
         if progress_cb:
             progress_cb(0.70, "Running incremental bundle adjustment...")
 
+        gc.collect()
+        inc_opts = pycolmap.IncrementalPipelineOptions()  # type: ignore[attr-defined]
+        inc_opts.num_threads = n_threads
+
         reconstructions = pycolmap.incremental_mapping(  # type: ignore[attr-defined]
             database_path=db_path,
             image_path=images_dir,
             output_path=sparse_dir,
+            options=inc_opts,
         )
         if not reconstructions:
             raise RuntimeError(
